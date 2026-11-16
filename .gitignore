@@ -1,10 +1,56 @@
-.venv/
-node_modules/
+# --- Python
 __pycache__/
-*.pyc
-.env
-infra/ec2/.state/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
 .pytest_cache/
 .ruff_cache/
-config/twins.yaml
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# --- Node (worker)
+node_modules/
+npm-debug.log*
+.npm/
+
+# --- Secrets & credentials (never commit)
+.env
+.env.*
+!.env.example
 *.pem
+*.key
+*.p12
+*_token
+*oauth_token*
+credentials*.json
+client_secret*.json
+kubeconfig
+*.kubeconfig
+
+# --- Local runtime config & data
+config/twins.yaml
+config/*.local.yaml
+outbox.jsonl
+/workspace/
+*.dump
+*.log
+
+# --- EC2 e2e harness state (instance id, SSH key, known_hosts, kubeconfig)
+infra/ec2/.state/
+
+# --- Claude Code personal settings
+.claude/settings.local.json
+
+# --- OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
