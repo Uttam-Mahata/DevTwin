@@ -1,0 +1,10 @@
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+.env
+infra/ec2/.state/
+.pytest_cache/
+.ruff_cache/
+config/twins.yaml
+*.pem

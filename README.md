@@ -1,0 +1,104 @@
+# digital-twin
+
+An autonomous engineering digital twin, built from *Technical Design Document v1.1*. It listens on
+Google Chat (as your own user, via `gws`) and Azure DevOps. It answers routine questions from memory,
+fixes bugs in isolated git worktrees with the Claude Agent SDK, and opens **draft** PRs. Every outward
+action waits for your `/approve` until you turn on more autonomy.
+
+```
+ channels (gchat · azdo · local · <plugin>)          Kubernetes pod (single writer)
+   │ NDJSON / webhooks                ┌──────────────────────────────────────────────────────┐
+   └──► Supervisor ── dedup ── self-loop/command filter ── per-thread mutex                  │
+          │                                                                                  │
+          ▼  LangGraph StateGraph (checkpointed in Postgres after every node)                │
+   sanitize → RAG (pgvector) → STM compaction → triage ─┬─ quick_reply → draft ──┐            │
+                                                        └─ deep_engineering ─────┤            │
+                              Claude Agent SDK worker (Node) in git worktree ◄───┘            │
+                                         │ proposes actions, never executes writes            │
+                       governance (deterministic) ─ bypass ─────────────► egress + episodic   │
+                                 └─ request_approval → interrupt() ◄─ /approve · /reject      │
+                                                                         (self-DM)            │
+                                                     └──────────────────────────────────────────┘
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/twin/domain.py` | Provider-neutral types (`InboundEvent`, `OutboundMessage`, `ProposedAction`, thread keys) |
+| `src/twin/registry.py` | Plugin registry (entry points `twin.channels`, `twin.codehosts`, `twin.llms`, `twin.embedders`, `twin.sanitizers`) |
+| `src/twin/providers/` | `gchat` (gws CLI), `azdo` (service hooks + az CLI + MCP), `local` (dev/e2e) |
+| `src/twin/graph/` | `TwinState`, nodes, deterministic `governance.decide()`, prompts, builder |
+| `src/twin/memory/longterm.py` | Semantic/episodic tiers, per twin plus a shared team tier |
+| `src/twin/execution/` | Worktree manager, worker subprocess bridge |
+| `src/twin/runtime/` | Supervisor, self-DM commands, dedup/egress ledgers, dependency container |
+| `worker/` | Node 22 Claude Agent SDK worker and its PreToolUse policy |
+| `deploy/` | Dockerfile, Kubernetes base and a single-node k3s e2e overlay |
+| `infra/ec2/` | Ephemeral single-instance e2e harness (`up.sh` → `e2e.sh` → `down.sh`) |
+
+## Quick start (local, no cloud)
+
+```bash
+uv sync && (cd worker && npm ci)
+uv run pytest                 # 18 graph/provider/governance tests, offline
+(cd worker && npm test)       # PreToolUse policy tests
+cp config/twins.example.yaml config/twins.yaml   # edit, then:
+TWIN_DATABASE_URL=postgresql://... TWIN_CLAUDE_TOKEN_FILE=~/.config/digital-twin/claude_oauth_token \
+  uv run twin serve
+```
+
+With no `TWIN_DATABASE_URL`, everything runs in memory (handy for dev). Use `llm.provider: heuristic`
+for a fully offline run.
+
+## Self-DM commands
+
+* `/approve <thread_id> [edited reply]`: release a paused draft, optionally replacing the text
+* `/reject <thread_id> [reason]`: drop it (the worktree is cleaned up)
+* `/remember [--team] [scope:<repo>] <fact>`: write semantic memory (personal or team)
+
+Messages that arrive in a thread while it waits for approval are backlogged. They run after your
+decision, so a paused draft is never silently lost.
+
+## Rollout phases (`governance.rollout_phase`)
+
+1. Everything goes through `/approve`.
+2. Adds autonomous low-risk replies in 1:1 DMs with `known_teammates`, plus draft PRs announced in
+   such DMs.
+3. Adds high-confidence (≥ `autonomy_min_score`) quick replies in `autonomous_spaces`, with a footer.
+
+These are always gated: high risk, work-item mutations, sanitizer-flagged input, and public replies
+outside the phase-3 whitelist.
+
+## Security model
+
+* The worker runs with `permissionMode: "dontAsk"` and a fixed tool allow-list. A deterministic
+  `PreToolUse` hook (`worker/src/policy.mjs`) blocks `git push`, force operations, `az`/`gh`/`gws`
+  writes, MCP write tools, env/`/proc` inspection, credential paths and cloud metadata endpoints.
+  The worker **proposes** PRs and work-item changes. Only egress executes them, after governance.
+* `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` strips Claude credentials from tool subprocesses. Git push
+  auth goes through `GIT_CONFIG_*` env, never argv or `.git/config`.
+* Untrusted text is sanitized (control chars, delimiter spoofing, injection phrasing, optional Model
+  Armor) and wrapped in `<external_input>`.
+* Egress is idempotent (ledger keyed by thread + event + action). Inbound events are de-duplicated in
+  Postgres.
+
+## Deviations from the design doc (deliberate)
+
+* **Bare clone instead of `--mirror`.** A mirror's `fetch --prune` deletes the local `twin/*`
+  branches behind live worktrees, and mirror remotes reject refspec pushes. This layout uses
+  `clone --bare` with an `origin/*` refspec, so `origin/main` exists as the doc's provision command
+  expects.
+* **Separate approval nodes.** The approval notification is its own node (`request_approval`) before
+  `hitl_gate`. LangGraph replays an interrupted node on resume, so this keeps the owner from being
+  DM'd twice.
+* **Readiness via `/readyz`.** The probe checks every twin's providers, not one hard-coded
+  `gws auth status && az account show`, so it scales to multiple twins.
+* **StatefulSet update strategy.** StatefulSets have no `Recreate` strategy. With one replica,
+  `RollingUpdate` still guarantees at most one pod.
+* **Bundle approval.** A reply and its actions are approved as one bundle. A phase-2 draft PR goes
+  out on its own only when the reply announcing it may too.
+* **Twin-prefixed names.** Thread ids are prefixed with the twin id (`<twin>.gchat_<sha24>`), and the
+  memory namespaces gain a twin/team level (`("twin", id, "semantic", scope)`). This is what makes
+  multi-user hosting safe.
+
+See [docs/extending.md](docs/extending.md) for adding providers, twins and teams.

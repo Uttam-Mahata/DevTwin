@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: digital-twin
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - orchestrator.yaml
+# Secrets (twin-postgres, twin-admin, twin-secrets) and config (twin-config, twin-env) are created out of
+# band — see deploy/k8s/README.md. Nothing secret is ever committed.

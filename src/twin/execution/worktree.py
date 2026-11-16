@@ -1,0 +1,128 @@
+"""Bare-repo cache + per-thread git worktrees.
+
+Layout (per twin, so twins never share a checkout or credentials):
+  <workspace>/twins/<twin_id>/bare/<repo>.git
+  <workspace>/twins/<twin_id>/worktrees/<thread_local_id>
+
+Deviation from the design doc: the cache is ``git clone --bare`` with an explicit
+``+refs/heads/*:refs/remotes/origin/*`` refspec rather than ``--mirror``. A mirror's ``fetch --prune``
+would delete the local ``twin/*`` branches backing live worktrees, and a mirror remote refuses
+refspec pushes. With this layout ``origin/main`` exists exactly as the doc's provision command expects.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import time
+from pathlib import Path
+
+from twin.config import RepoSpec
+from twin.domain import split_thread_key
+from twin.providers.base import CommandError, run_cmd
+
+_locks: dict[str, asyncio.Lock] = {}
+
+# Names the Claude Code sandbox masks with empty files when they don't exist (observed on k3s e2e).
+SANDBOX_PLACEHOLDERS = frozenset({
+    ".env", ".env.local", ".env.development", ".env.development.local", ".env.production",
+    ".env.production.local", ".env.test", ".env.test.local", ".gitmodules", ".npmrc", ".yarnrc",
+    ".yarnrc.yml", "bunfig.toml", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+})
+
+
+class WorktreeManager:
+    def __init__(self, workspace: Path, twin_id: str, git_env: dict[str, str] | None = None):
+        self.root = Path(workspace) / "twins" / twin_id
+        self.bare_dir = self.root / "bare"
+        self.wt_dir = self.root / "worktrees"
+        self.git_env = git_env or {}
+
+    def bare(self, repo: RepoSpec) -> Path:
+        return self.bare_dir / f"{repo.name}.git"
+
+    async def ensure_bare(self, repo: RepoSpec, env: dict[str, str] | None = None) -> Path:
+        path = self.bare(repo)
+        lock = _locks.setdefault(str(path), asyncio.Lock())
+        async with lock:
+            env = {**self.git_env, **(env or {})}
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                await run_cmd(["git", "clone", "--bare", repo.url, str(path)], env=env, timeout=600)
+                await run_cmd(["git", "-C", str(path), "config", "remote.origin.fetch",
+                               "+refs/heads/*:refs/remotes/origin/*"])
+            await run_cmd(["git", "-C", str(path), "fetch", "--prune", "origin"], env=env, timeout=600)
+        return path
+
+    def path_for(self, thread_id: str) -> Path:
+        return self.wt_dir / split_thread_key(thread_id)[1]
+
+    def branch_for(self, thread_id: str) -> str:
+        return f"twin/{split_thread_key(thread_id)[1]}"
+
+    async def provision(self, repo: RepoSpec, thread_id: str, env: dict[str, str] | None = None) -> Path:
+        wt = self.path_for(thread_id)
+        if (wt / ".git").exists():
+            wt.touch()
+            return wt
+        bare = await self.ensure_bare(repo, env)
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        await run_cmd(["git", "-C", str(bare), "worktree", "add", "-B", self.branch_for(thread_id), str(wt),
+                       repo.base_ref], timeout=300)
+        return wt
+
+    async def drop_sandbox_artifacts(self, wt: Path) -> list[str]:
+        """Remove empty placeholder files Claude Code's Bash sandbox (bubblewrap) creates to mask
+        protected paths (.env, .npmrc, package.json, ...). They must never be committed."""
+        out = await run_cmd(["git", "-C", str(wt), "ls-files", "--others", "--exclude-standard", "-z"])
+        dropped = []
+        for rel in filter(None, out.split("\0")):
+            p = wt / rel
+            if Path(rel).name in SANDBOX_PLACEHOLDERS and p.is_file() and p.stat().st_size == 0:
+                p.unlink()
+                dropped.append(rel)
+        return dropped
+
+    async def commit_all(self, wt: Path, message: str, author_name: str, author_email: str) -> bool:
+        await self.drop_sandbox_artifacts(wt)
+        await run_cmd(["git", "-C", str(wt), "add", "-A"])
+        try:
+            await run_cmd(["git", "-C", str(wt), "diff", "--cached", "--quiet"])
+            return False  # nothing staged
+        except CommandError:
+            pass
+        await run_cmd(["git", "-C", str(wt), "-c", f"user.name={author_name}", "-c", f"user.email={author_email}",
+                       "commit", "-m", message.splitlines()[0][:200] or "twin: update"])
+        return True
+
+    async def diff_stat(self, wt: Path, base_ref: str) -> str:
+        return (await run_cmd(["git", "-C", str(wt), "diff", "--stat", f"{base_ref}...HEAD"])).strip()
+
+    async def remove(self, thread_id: str) -> None:
+        wt = self.path_for(thread_id)
+        if not wt.exists():
+            return
+        await self._remove_path(wt)
+
+    async def _remove_path(self, wt: Path) -> None:
+        for bare in self.bare_dir.glob("*.git"):
+            try:
+                await run_cmd(["git", "-C", str(bare), "worktree", "remove", "--force", str(wt)])
+                break
+            except CommandError:
+                continue
+        if wt.exists():
+            shutil.rmtree(wt, ignore_errors=True)
+        for bare in self.bare_dir.glob("*.git"):
+            await run_cmd(["git", "-C", str(bare), "worktree", "prune"])
+
+    async def gc(self, max_idle_s: float = 48 * 3600) -> list[str]:
+        removed = []
+        if not self.wt_dir.exists():
+            return removed
+        now = time.time()
+        for wt in self.wt_dir.iterdir():
+            if wt.is_dir() and now - wt.stat().st_mtime > max_idle_s:
+                await self._remove_path(wt)
+                removed.append(wt.name)
+        return removed

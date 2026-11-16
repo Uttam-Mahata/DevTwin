@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: twin-postgres
+spec:
+  clusterIP: None
+  selector: { app: twin-postgres }
+  ports: [{ name: pg, port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: twin-postgres
+spec:
+  serviceName: twin-postgres
+  replicas: 1
+  selector:
+    matchLabels: { app: twin-postgres }
+  template:
+    metadata:
+      labels: { app: twin-postgres }
+    spec:
+      securityContext: { fsGroup: 999 }
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg16
+          env:
+            - { name: POSTGRES_DB, value: twin }
+            - { name: POSTGRES_USER, value: twin }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: twin-postgres, key: password } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432, name: pg }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "twin", "-d", "twin"] }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - { name: twin-pgdata, mountPath: /var/lib/postgresql/data }
+  volumeClaimTemplates:
+    - metadata: { name: twin-pgdata }
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: ssd
+        resources: { requests: { storage: 10Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: twin-pgbackup
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ssd
+  resources: { requests: { storage: 10Gi } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: twin-postgres-backup
+spec:
+  schedule: "15 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: pgdump
+              image: pgvector/pgvector:pg16
+              env:
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: twin-postgres, key: password } }
+              command: ["/bin/sh", "-c"]
+              args:
+                - >-
+                  pg_dump -h twin-postgres -U twin -d twin -Fc -f /backup/twin-$(date +%F).dump &&
+                  find /backup -name 'twin-*.dump' -mtime +7 -delete
+              volumeMounts: [{ name: backup, mountPath: /backup }]
+          volumes:
+            - name: backup
+              persistentVolumeClaim: { claimName: twin-pgbackup }

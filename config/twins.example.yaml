@@ -1,0 +1,77 @@
+# Topology: one deployment can host many twins (people), grouped into teams.
+# ${VARS} are expanded from the environment.
+
+teams:
+  - id: platform
+    shared_episodic: true          # resolutions learned by one twin help the whole team
+
+llm:
+  provider: claude_worker           # claude_worker | anthropic | heuristic | <your plugin>
+  settings:
+    model: sonnet                   # default for triage / summaries
+    models: { triage: haiku, summarize: haiku }
+    engineer_model: sonnet          # deep_engineering worker
+    max_budget_usd: 0.25
+
+embedder:
+  provider: hashing                 # hashing (offline) | openai (1536d) | bedrock (titan v2) | <plugin>
+  settings: { dims: 1536 }
+
+sanitizer:
+  provider: delimiter               # delimiter | modelarmor
+  # provider: modelarmor
+  # settings: { template: projects/P/locations/us-central1/templates/T, mode: block }
+
+twins:
+  - id: uttam
+    owner_email: ${TWIN_OWNER_EMAIL}
+    display_name: Uttam
+    team: platform
+    command_channel: gchat           # where /approve, /reject, /remember are read
+    self_dm_target: ${GCHAT_SELF_DM_SPACE}   # e.g. spaces/AAAA...
+    claude_token_file: /var/secrets/uttam.claude_oauth_token
+
+    channels:
+      - provider: gchat
+        settings:
+          credentials_file: /var/secrets/uttam.gws_credentials.json   # `gws auth export` output
+          config_dir: /workspace/twins/uttam/gws                      # writable cache
+          gcp_project: ${GCP_PROJECT}
+          subscriptions:
+            - target: //chat.googleapis.com/${GCHAT_TEAM_SPACE}      # spaces/BBBB...
+            - target: //chat.googleapis.com/${GCHAT_SELF_DM_SPACE}
+      - provider: azdo
+        settings:
+          organization: https://dev.azure.com/${AZDO_ORG}
+          project: ${AZDO_PROJECT}
+          pat_file: /var/secrets/uttam.azdo_pat
+          owner_aliases: ["Uttam"]
+
+    codehosts:
+      - provider: azdo
+        settings:
+          organization: https://dev.azure.com/${AZDO_ORG}
+          project: ${AZDO_PROJECT}
+          pat_file: /var/secrets/uttam.azdo_pat
+
+    repos:
+      - name: api
+        url: https://dev.azure.com/${AZDO_ORG}/${AZDO_PROJECT}/_git/api
+        base_ref: origin/main
+        codehost: azdo
+
+    budgets: { max_turns: 25, max_budget_usd: 2.00, timeout_ms: 300000 }
+    retrieval: { semantic_k: 4, semantic_min_score: 0.78, episodic_k: 3, episodic_min_score: 0.75,
+                 stm_token_limit: 6000, stm_keep_last: 8 }
+    governance:
+      rollout_phase: 1               # 1 shadow · 2 low-risk autonomy · 3 selective space autonomy
+      known_teammates: []
+      autonomous_spaces: []
+      autonomy_min_score: 0.85
+      owned_services: ["billing-api"]
+
+  # A second person's twin is just another block with its own credentials:
+  # - id: priya
+  #   owner_email: priya@corp.com
+  #   team: platform
+  #   ...

@@ -1,0 +1,74 @@
+[project]
+name = "digital-twin"
+version = "0.1.0"
+description = "Autonomous Engineering Digital Twin: LangGraph control plane + Claude Agent SDK execution plane"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=1.2,<2",
+    "langgraph-checkpoint-postgres>=3.2,<4",
+    "langchain-core>=1.8,<2",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+openai = ["openai>=1.50"]
+bedrock = ["boto3>=1.35"]
+anthropic = ["anthropic>=0.40"]
+
+[project.scripts]
+twin = "twin.cli:main"
+
+# Third-party providers register themselves through these entry-point groups,
+# e.g. in another package:  [project.entry-points."twin.channels"] slack = "twin_slack:SlackChannel"
+[project.entry-points."twin.channels"]
+gchat = "twin.providers.gchat:GoogleChatChannel"
+azdo = "twin.providers.azdo:AzureDevOpsChannel"
+local = "twin.providers.local:LocalChannel"
+
+[project.entry-points."twin.codehosts"]
+azdo = "twin.providers.azdo:AzureDevOpsCodeHost"
+local = "twin.providers.local:LocalCodeHost"
+
+[project.entry-points."twin.llms"]
+claude_worker = "twin.llm.claude_worker:ClaudeWorkerLLM"
+anthropic = "twin.llm.anthropic_api:AnthropicLLM"
+heuristic = "twin.llm.heuristic:HeuristicLLM"
+
+[project.entry-points."twin.embedders"]
+hashing = "twin.embeddings.hashing:HashingEmbedder"
+openai = "twin.embeddings.openai:OpenAIEmbedder"
+bedrock = "twin.embeddings.bedrock:BedrockEmbedder"
+
+[project.entry-points."twin.sanitizers"]
+delimiter = "twin.security.sanitize:DelimiterSanitizer"
+modelarmor = "twin.security.sanitize:ModelArmorSanitizer"
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.7"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/twin"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "SIM105", "C408"]
