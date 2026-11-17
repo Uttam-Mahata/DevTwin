@@ -9,8 +9,9 @@ Per-twin credentials: set ``settings.config_dir`` so each twin's gws uses its ow
 
 Settings:
   config_dir:       writable gws config/cache dir for this twin (default ~/.config/gws)
-  credentials_file: exported OAuth credentials (``gws auth export``) — preferred in Kubernetes
+  credentials_file: exported OAuth credentials (``gws auth export --unmasked``) — preferred in Kubernetes
   gcp_project:      project for Pub/Sub resources
+  poll_spaces:      ["spaces/X", ...] — poll these spaces instead of subscribing (no Pub/Sub needed)
   subscriptions:    list of {target: //chat.googleapis.com/spaces/X} or {subscription: projects/p/subscriptions/s}
   event_types:      default ["google.workspace.chat.message.v1.created"]
   owner_user_ids:   ["users/123..."]; resolved from People API when omitted
@@ -25,6 +26,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 from twin.audit import audit
@@ -34,6 +36,15 @@ from twin.providers.base import ChannelProvider, CommandError, run_cmd
 log = logging.getLogger(__name__)
 
 MESSAGE_CREATED = "google.workspace.chat.message.v1.created"
+
+
+def parse_gws_json(out: str) -> Any:
+    """gws may print notices (e.g. "Using keyring backend: keyring") on stdout before the JSON body."""
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("{", "[")):
+            return json.loads("\n".join(lines[i:]))
+    return out
 
 
 class GoogleChatChannel(ChannelProvider):
@@ -62,8 +73,7 @@ class GoogleChatChannel(ChannelProvider):
             cmd += ["--params", json.dumps(params)]
         if body is not None:
             cmd += ["--json", json.dumps(body)]
-        out = await run_cmd(cmd, env=self.env, timeout=60)
-        return json.loads(out) if out.strip().startswith(("{", "[")) else out
+        return parse_gws_json(await run_cmd(cmd, env=self.env, timeout=60))
 
     async def owner_ids(self) -> set[str]:
         if not self._owner_ids:
@@ -169,7 +179,34 @@ class GoogleChatChannel(ChannelProvider):
             except CommandError as e:
                 log.warning("subscription renew failed: %s", e)
 
+    async def _poll(self, spaces: list[str]) -> AsyncIterator[InboundEvent]:
+        """Polling ingestion: no Pub/Sub / Workspace Events setup needed. Starts from "now" so history
+        is never replayed; the supervisor's ledger de-duplicates anything seen twice."""
+        interval = float(self.settings.get("poll_interval", 5))
+        cursor = {s: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for s in spaces}
+        audit("ingest.gchat.polling", twin_id=self.twin.id, spaces=spaces, interval=interval)
+        while True:
+            for space in spaces:
+                try:
+                    res = await self.gws("chat", "spaces", "messages", "list", params={
+                        "parent": space, "pageSize": 50, "orderBy": "createTime asc",
+                        "filter": f'createTime > "{cursor[space]}"'})
+                except CommandError as e:
+                    log.warning("poll %s failed: %s", space, e)
+                    continue
+                for m in (res or {}).get("messages", []) if isinstance(res, dict) else []:
+                    cursor[space] = max(cursor[space], m.get("createTime", cursor[space]))
+                    ev = await self.to_event({"type": MESSAGE_CREATED, "attributes": {"id": m.get("name")},
+                                              "data": {"message": {"space": {"name": space}, **m}}})
+                    if ev:
+                        yield ev
+            await asyncio.sleep(interval)
+
     async def events(self) -> AsyncIterator[InboundEvent]:
+        if poll := self.settings.get("poll_spaces"):
+            async for ev in self._poll(list(poll)):
+                yield ev
+            return
         specs = self.settings.get("subscriptions", [])
         if not specs:
             return

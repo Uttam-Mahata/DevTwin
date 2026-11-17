@@ -67,7 +67,9 @@ async def test_phase2_trusted_dm_autonomous(harness):
     await sup.handle(ev)
     await sup.drain()
     assert [m for m in ch.sent if m["target"] == "local/dm"]
-    assert not [m for m in ch.sent if m["target"] == "local/self"]
+    owner_notes = [m["text"] for m in ch.sent if m["target"] == "local/self"]
+    assert not [t for t in owner_notes if "Approval needed" in t], "phase 2 trusted DM must not ask for approval"
+    assert any("Done" in t for t in owner_notes), "owner gets an FYI summary of the autonomous reply"
 
 
 async def test_deep_engineering_worktree_pr_and_episode(harness):

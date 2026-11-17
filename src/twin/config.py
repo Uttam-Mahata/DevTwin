@@ -127,6 +127,15 @@ class Settings(BaseSettings):
     http_port: int = 8080
     azdo_webhook_secret: str = ""       # basic-auth password configured on the service hook
     log_level: str = "INFO"
+    # Engineering worker backend: "subprocess" (in the orchestrator container) or "gvisor_pod"
+    # (one gVisor-isolated Pod per run; see twin.execution.sandbox_pod).
+    worker_backend: str = "subprocess"
+    sandbox_image: str = ""
+    sandbox_pvc: str = "twin-workspace-twin-orchestrator-0"
+    sandbox_runtime_class: str = "gvisor"
+    sandbox_node_name: str = ""         # set from the downward API (spec.nodeName) for RWO co-location
+    sandbox_cpu: str = "1"
+    sandbox_memory: str = "3Gi"
 
 
 def _expand(obj: Any) -> Any:

@@ -64,3 +64,17 @@ test("buildOptions wires a PreToolUse hook that denies with SDK-shaped output", 
   assert.deepEqual(complete.tools, []);
   assert.deepEqual(complete.mcpServers, {});
 });
+
+test("egress gate fails closed while an internal target is reachable, passes once blocked", async () => {
+  const net = await import("node:net");
+  const { egressGate } = await import("../src/index.mjs");
+  const srv = net.createServer((s) => s.end()).listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  const port = srv.address().port;
+  const open = await egressGate(`127.0.0.1:${port}`, { deadlineMs: 1500, connectTimeoutMs: 300 });
+  assert.equal(open.ok, false);
+  srv.close();
+  await new Promise((r) => srv.once("close", r));
+  const closed = await egressGate(`127.0.0.1:${port}`, { deadlineMs: 1500, connectTimeoutMs: 300 });
+  assert.equal(closed.ok, true);
+});

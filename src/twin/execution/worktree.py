@@ -60,15 +60,31 @@ class WorktreeManager:
     def branch_for(self, thread_id: str) -> str:
         return f"twin/{split_thread_key(thread_id)[1]}"
 
-    async def provision(self, repo: RepoSpec, thread_id: str, env: dict[str, str] | None = None) -> Path:
+    async def provision(self, repo: RepoSpec, thread_id: str, env: dict[str, str] | None = None,
+                        standalone: bool = False) -> Path:
+        """Per-thread checkout on branch ``twin/<thread>``.
+
+        ``standalone=False``: a git worktree of the bare cache (design doc default).
+        ``standalone=True``: a self-contained clone (hard-linked objects) whose ``.git`` lives inside the
+        directory, so it can be mounted alone into a sandbox without exposing the bare cache.
+        """
         wt = self.path_for(thread_id)
         if (wt / ".git").exists():
             wt.touch()
             return wt
         bare = await self.ensure_bare(repo, env)
         wt.parent.mkdir(parents=True, exist_ok=True)
-        await run_cmd(["git", "-C", str(bare), "worktree", "add", "-B", self.branch_for(thread_id), str(wt),
-                       repo.base_ref], timeout=300)
+        branch = self.branch_for(thread_id)
+        if not standalone:
+            await run_cmd(["git", "-C", str(bare), "worktree", "add", "-B", branch, str(wt), repo.base_ref],
+                          timeout=300)
+            return wt
+        await run_cmd(["git", "clone", "-q", "--local", "--no-checkout", str(bare), str(wt)], timeout=300)
+        # The bare cache tracks the real remote under refs/remotes/origin/*; copy those (not its stale heads).
+        await run_cmd(["git", "-C", str(wt), "fetch", "-q", "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"],
+                      timeout=300)
+        await run_cmd(["git", "-C", str(wt), "checkout", "-q", "-B", branch, repo.base_ref], timeout=300)
+        # origin stays pointed at the bare cache path; it is not mounted in the sandbox, so it's unreachable there.
         return wt
 
     async def drop_sandbox_artifacts(self, wt: Path) -> list[str]:

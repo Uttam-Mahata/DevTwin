@@ -7,18 +7,26 @@ Settings (shared by both classes):
   owner_aliases:  extra strings that count as a mention of the owner (display name, alias)
   mcp_domains:    domains exposed read-only to the worker (default core work work-items repositories search)
   mcp_version:    @azure-devops/mcp version (default pinned)
+  poll:           true to poll for work items newly assigned to the owner (no webhook endpoint needed)
+  poll_interval:  seconds between polls (default 30)
+  poll_lookback_minutes: on start, also pick up items assigned this recently (default 10). Items the twin
+                  finished carry the ``twin-handled`` tag and are never re-polled, even after a DB reset.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import logging
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from twin.audit import audit
 from twin.config import RepoSpec
 from twin.domain import (
     ActionKind,
@@ -30,8 +38,10 @@ from twin.domain import (
 )
 from twin.providers.base import ChannelProvider, CodeHostProvider, run_cmd
 
+log = logging.getLogger(__name__)
 ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"  # Azure DevOps AAD resource id
 MCP_VERSION = "2.11.0"
+HANDLED_TAG = "twin-handled"
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -57,7 +67,7 @@ class _AzdoMixin:
         return {"AZURE_DEVOPS_EXT_PAT": pat} if pat else {}
 
     async def az(self, *args: str, timeout: float = 90) -> Any:
-        out = await run_cmd(["az", *args, "--org", self.org, "-o", "json"], env=self.env, timeout=timeout)
+        out = await run_cmd(["az", *args, "--org", self.org, "--detect", "false", "-o", "json"], env=self.env, timeout=timeout)
         return json.loads(out) if out.strip() else {}
 
     async def invoke(self, area: str, resource: str, route: dict[str, Any], body: dict | None,
@@ -149,13 +159,67 @@ class AzureDevOpsChannel(_AzdoMixin, ChannelProvider):
             )]
         return []
 
+    def work_item_event(self, wi: dict[str, Any], *, reason: str) -> InboundEvent:
+        f = wi.get("fields") or {}
+        wid = wi["id"]
+        desc = _TAG.sub(" ", f.get("System.Description") or "").strip()
+        accept = _TAG.sub(" ", f.get("Microsoft.VSTS.Common.AcceptanceCriteria") or "").strip()
+        sender = f.get("System.ChangedBy") or f.get("System.CreatedBy")
+        text = (f"[{f.get('System.WorkItemType', 'Work item')} #{wid} {reason}] {f.get('System.Title', '')}\n"
+                f"{desc}" + (f"\nAcceptance criteria: {accept}" if accept else ""))
+        project = f.get("System.TeamProject", self.project)
+        return InboundEvent(
+            event_id=f"wi-{wid}-{reason}-rev{wi.get('rev', 0)}", twin_id=self.twin.id, provider=self.ctx.instance,
+            thread_id=thread_key(self.twin.id, "azdo", "wi", str(wid)), conversation=ConversationKind.WORK_ITEM,
+            target=f"{project}/{wid}", reply_ref=str(wid), sender_id=_email(sender),
+            sender_display=str((sender or {}).get("displayName", "") if isinstance(sender, dict) else sender or ""),
+            text=text.strip(), mentions_owner=self._mentions(text, f.get("System.AssignedTo")) or True,
+            raw={"work_item_id": wid, "project": project, "type": f.get("System.WorkItemType"),
+                 "url": f"{self.org}/{project}/_workitems/edit/{wid}"},
+        )
+
+    async def events(self) -> AsyncIterator[InboundEvent]:
+        """Work-item poller (the design doc's "AzDO Poller"): no public webhook endpoint required.
+        Emits once per work item that becomes assigned to the owner after the twin started."""
+        if not self.settings.get("poll", False):
+            return
+        interval = float(self.settings.get("poll_interval", 30))
+        states = self.settings.get("active_states", ["New", "To Do", "Active", "Proposed", "Approved", "Committed"])
+        wiql = self.settings.get("poll_wiql") or (
+            # NB: the @project macro silently matches nothing through `az boards query`; name it explicitly.
+            f"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '{self.project}' "
+            "AND [System.AssignedTo] = @Me AND [System.ChangedDate] >= @Today - 1 "
+            f"AND [System.State] IN ({', '.join(repr(x) for x in states)}) "
+            f"AND NOT [System.Tags] CONTAINS '{HANDLED_TAG}' ORDER BY [System.ChangedDate] DESC")
+        # Look back a little so items created while the pod was restarting are not missed; re-emits are
+        # harmless because event ids are stable and the supervisor's ledger drops duplicates.
+        started = datetime.now(UTC) - timedelta(minutes=float(self.settings.get("poll_lookback_minutes", 10)))
+        seen: set[int] = set()
+        audit("ingest.azdo.polling", twin_id=self.twin.id, project=self.project, interval=interval)
+        while True:
+            try:
+                rows = await self.az("boards", "query", "--project", self.project, "--wiql", wiql)
+                for row in rows or []:
+                    wid = int(row["id"])
+                    if wid in seen:
+                        continue
+                    seen.add(wid)
+                    wi = await self.az("boards", "work-item", "show", "--id", str(wid))
+                    changed = (wi.get("fields") or {}).get("System.ChangedDate", "")
+                    if changed and datetime.fromisoformat(changed.replace("Z", "+00:00")) < started:
+                        continue  # pre-existing assignment: not a new request
+                    audit("ingest.azdo.work_item", twin_id=self.twin.id, work_item_id=wid)
+                    yield self.work_item_event(wi, reason="assigned")
+            except Exception as e:  # keep polling through transient API/auth hiccups
+                log.warning("azdo poll failed: %s", e)
+            await asyncio.sleep(interval)
+
     async def send(self, msg: OutboundMessage) -> dict[str, Any]:
         parts = msg.target.split("/")
-        if len(parts) == 2:  # work item comment
-            project, wid = parts
-            res = await self.invoke("wit", "comments", {"project": project, "workItemId": wid},
-                                    {"text": msg.text}, method="POST")
-            return {"comment_id": res.get("id")}
+        if len(parts) == 2:  # work item discussion comment
+            _, wid = parts
+            res = await self.az("boards", "work-item", "update", "--id", wid, "--discussion", msg.text)
+            return {"work_item_id": res.get("id"), "rev": res.get("rev")}
         project, repo_id, pr_id = parts
         route = {"project": project, "repositoryId": repo_id, "pullRequestId": pr_id}
         if msg.reply_ref:
@@ -168,6 +232,17 @@ class AzureDevOpsChannel(_AzdoMixin, ChannelProvider):
 
     async def notify_owner(self, text: str) -> dict[str, Any]:
         raise NotImplementedError("Azure DevOps has no private owner channel; use a chat command_channel")
+
+    async def mark_handled(self, target: str) -> None:
+        """Tag a finished work item so the poller never picks it up again (durable across DB resets)."""
+        parts = target.split("/")
+        if len(parts) != 2:
+            return
+        wi = await self.az("boards", "work-item", "show", "--id", parts[1])
+        tags = [t.strip() for t in ((wi.get("fields") or {}).get("System.Tags") or "").split(";") if t.strip()]
+        if HANDLED_TAG not in tags:
+            await self.az("boards", "work-item", "update", "--id", parts[1],
+                          "--fields", f"System.Tags={'; '.join([*tags, HANDLED_TAG])}")
 
     async def health(self) -> bool:
         try:
@@ -184,7 +259,7 @@ class AzureDevOpsCodeHost(_AzdoMixin, CodeHostProvider):
         return repo.url.rstrip("/").rsplit("/_git/", 1)[-1] if "/_git/" in repo.url else repo.name
 
     async def create_draft_pr(self, repo: RepoSpec, worktree: Path, branch: str, title: str,
-                              body: str) -> dict[str, Any]:
+                              body: str, work_items: list[str] | None = None) -> dict[str, Any]:
         env = await self.git_auth_env()
         await run_cmd(["git", "push", repo.url, f"HEAD:refs/heads/{branch}"], cwd=worktree, env=env, timeout=180)
         target = repo.base_ref.split("/", 1)[-1]
@@ -192,6 +267,7 @@ class AzureDevOpsCodeHost(_AzdoMixin, CodeHostProvider):
             "repos", "pr", "create", "--draft", "true", "--repository", self._repo_name(repo),
             "--project", self.settings.get("project", ""), "--source-branch", branch,
             "--target-branch", target, "--title", title[:400], "--description", body[:4000],
+            *(["--work-items", *work_items] if work_items else []),
         )
         pid = pr.get("pullRequestId")
         url = f"{self.org}/{self.project}/_git/{self._repo_name(repo)}/pullrequest/{pid}"
@@ -215,12 +291,12 @@ class AzureDevOpsCodeHost(_AzdoMixin, CodeHostProvider):
         org_name = self.org.rsplit("/", 1)[-1]
         domains = self.settings.get("mcp_domains", ["core", "work", "work-items", "repositories", "search"])
         auth = "pat" if self._pat() else "azcli"
-        return {"ado": {
+        pat = self._pat()
+        server: dict[str, Any] = {
             "type": "stdio", "command": "npx",
             "args": ["-y", f"@azure-devops/mcp@{self.settings.get('mcp_version', MCP_VERSION)}", org_name,
                      "--authentication", auth, "-d", *domains],
-        }}
-
-    def worker_env(self) -> dict[str, str]:
-        pat = self._pat()
-        return {"PERSONAL_ACCESS_TOKEN": base64.b64encode(f":{pat}".encode()).decode()} if pat else {}
+        }
+        if pat:  # scoped to the MCP server process only — never in the agent's (Bash-visible) env
+            server["env"] = {"PERSONAL_ACCESS_TOKEN": base64.b64encode(f":{pat}".encode()).decode()}
+        return {"ado": server}

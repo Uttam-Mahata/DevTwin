@@ -65,7 +65,7 @@ class LocalCodeHost(CodeHostProvider):
     name = "local"
 
     async def create_draft_pr(self, repo: RepoSpec, worktree: Path, branch: str, title: str,
-                              body: str) -> dict[str, Any]:
+                              body: str, work_items: list[str] | None = None) -> dict[str, Any]:
         await run_cmd(["git", "push", repo.url, f"HEAD:refs/heads/{branch}"], cwd=worktree, timeout=60)
         rec = {"kind": "draft_pr", "repo": repo.name, "branch": branch, "title": title, "body": body}
         if out := self.settings.get("outbox"):

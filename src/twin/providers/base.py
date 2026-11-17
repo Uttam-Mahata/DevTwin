@@ -109,7 +109,8 @@ class CodeHostProvider(ABC):
 
     @abstractmethod
     async def create_draft_pr(
-        self, repo: RepoSpec, worktree: Path, branch: str, title: str, body: str
+        self, repo: RepoSpec, worktree: Path, branch: str, title: str, body: str,
+        work_items: list[str] | None = None,
     ) -> dict[str, Any]:
         """Push ``branch`` from ``worktree`` and open a *draft* PR. Returns ``{"url": ...}``."""
 
@@ -121,9 +122,6 @@ class CodeHostProvider(ABC):
         """Read-only MCP servers handed to the Claude worker (Agent SDK ``mcpServers`` shape)."""
         return {}
 
-    def worker_env(self) -> dict[str, str]:
-        """Scoped env for MCP servers (never exposed to Bash; worker scrubs subprocess env)."""
-        return {}
 
     async def health(self) -> bool:
         return True

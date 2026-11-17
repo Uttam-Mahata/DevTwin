@@ -1,0 +1,25 @@
+# Opt-in component: run every engineering worker in its own gVisor-isolated Pod.
+# Include from an overlay:   components: [../../components/gvisor-sandbox]
+# The node(s) need gVisor (runsc + containerd-shim-runsc-v1) registered with containerd as handler "runsc";
+# GKE Sandbox nodes provide this as RuntimeClass "gvisor" out of the box.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - runtimeclass.yaml
+  - rbac.yaml
+  - networkpolicy.yaml
+patches:
+  - target: { kind: StatefulSet, name: twin-orchestrator }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: twin-orchestrator
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: TWIN_WORKER_BACKEND, value: gvisor_pod }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: TWIN_SANDBOX_PVC, value: twin-workspace-twin-orchestrator-0 }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: TWIN_SANDBOX_NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }

@@ -153,7 +153,8 @@ class Nodes:
         assert repo, "deep_engineering requires a repo"
         host = tc.codehost_for(repo.name)
         git_env = await host.git_auth_env() if host and hasattr(host, "git_auth_env") else {}
-        wt = await tc.worktrees.provision(repo, state["thread_id"], env=git_env)
+        isolated = getattr(self.svc.bridge, "name", "") == "gvisor_pod"
+        wt = await tc.worktrees.provision(repo, state["thread_id"], env=git_env, standalone=isolated)
         audit("graph.worktree", path=str(wt), repo=repo.name, **self._corr(state))
 
         sessions_ns = ("twin", p.id, "sessions")
@@ -163,7 +164,7 @@ class Nodes:
             pending.append(sid)
 
         mcp = host.mcp_servers() if host else {}
-        env = {**(host.worker_env() if host else {}), **p.worker_env}
+        env = dict(p.worker_env)  # credentials for MCP servers live in their own server config, not here
         prompt = (
             f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''))}"
             f"\n\nRequest from {state['sender_email']} via {state['source']} ({state['conversation']}):\n"
@@ -189,6 +190,12 @@ class Nodes:
             wt, out.get("commit_message") or f"twin: {state['thread_id']}", p.display_name or p.id, p.owner_email)
         stat = await tc.worktrees.diff_stat(wt, repo.base_ref)
         actions = [ProposedAction.model_validate(a).model_dump(mode="json") for a in out.get("proposed_actions", [])]
+        if state["conversation"] == "work_item":
+            # The reply is already posted as a comment on this work item; a comment-only update would duplicate it.
+            actions = [a for a in actions if not (
+                a["kind"] == ActionKind.UPDATE_WORK_ITEM
+                and str((a.get("params") or {}).get("id", state["reply_thread_key"])) == state["reply_thread_key"]
+                and not {"state", "fields"} & set(a.get("params") or {}))]
         if not committed and not stat:
             actions = [a for a in actions if a["kind"] != ActionKind.CREATE_PR]
         for a in actions:
@@ -288,9 +295,10 @@ class Nodes:
                 continue
             if action.kind == ActionKind.CREATE_PR:
                 repo = p.repo(action.params.get("repo") or state.get("repo") or "")
+                linked = [state["reply_thread_key"]] if state["conversation"] == "work_item" else None
                 rec = await host.create_draft_pr(repo, Path(state["worktree_path"]),
                                                  tc.worktrees.branch_for(state["thread_id"]),
-                                                 action.title, action.body)
+                                                 action.title, action.body, work_items=linked)
                 pr_url = rec.get("url", "")
             else:
                 rec = await host.apply_action(action)
@@ -312,6 +320,31 @@ class Nodes:
                 await led.record_egress(p.id, key, rec)
                 audit("egress.reply", receipt=rec, **self._corr(state))
             msgs.append(AIMessage(content=reply, name=p.id))
+
+        src = tc.channels.get(state["source"])
+        if hasattr(src, "mark_handled"):
+            try:
+                await src.mark_handled(state["target_space_or_repo"])
+            except Exception as e:
+                audit("egress.mark_handled_failed", error=str(e), **self._corr(state))
+
+        # Status update in the owner's command channel for work that didn't originate there
+        # (e.g. a work item handled from Azure DevOps shows up as a summary in the chat space).
+        origin_is_cmd = state["source"] == p.command_channel and state["target_space_or_repo"] == p.self_dm_target
+        key = f"{base_key}:announce"
+        if not origin_is_cmd and not await led.egress_done(p.id, key):
+            lines = [f"✅ *Done* — `{state['thread_id']}` ({state['source']}:{state['target_space_or_repo']})"]
+            if pr_url:
+                lines.append(f"Draft PR: {pr_url}")
+            if state.get("git_diff_stat"):
+                lines.append(f"```\n{state['git_diff_stat'].splitlines()[-1].strip()}\n```")
+            if reply:
+                lines += ["", "Posted reply:", reply[:1500]]
+            try:
+                rec = await tc.command_channel.notify_owner("\n".join(lines))
+                await led.record_egress(p.id, key, rec)
+            except Exception as e:
+                audit("egress.announce_failed", error=str(e), **self._corr(state))
 
         if state.get("intent") == "deep_engineering":
             ep = state.get("episode") or {}

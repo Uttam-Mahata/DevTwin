@@ -14,8 +14,10 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# git for worktrees; bubblewrap+socat so Claude Code's Bash sandbox can run as an extra layer.
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl bubblewrap socat \
+# git for worktrees. No bubblewrap: Claude Code's own Bash sandbox can't start in an unprivileged container
+# (or under gVisor), and when bwrap is merely present it leaves 0-byte mount-point files (package.json,
+# .env, ...) in the checkout that break builds. Isolation comes from the container / gVisor sandbox pod.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl \
  && if [ "$INSTALL_AZ" = "1" ]; then curl -sL https://aka.ms/InstallAzureCLIDeb | bash \
       && az extension add --name azure-devops --yes; fi \
  && rm -rf /var/lib/apt/lists/*

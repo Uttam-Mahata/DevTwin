@@ -19,6 +19,7 @@ done
 SG=$(aws ec2 describe-security-groups --region "$REGION" --filters Name=group-name,Values=$TAG --query 'SecurityGroups[0].GroupId' --output text 2>/dev/null)
 [ -n "$SG" ] && [ "$SG" != "None" ] && aws ec2 delete-security-group --region "$REGION" --group-id "$SG" && echo "deleted sg $SG"
 aws ec2 delete-key-pair --region "$REGION" --key-name "$TAG" >/dev/null 2>&1 && echo "deleted key pair"
-rm -rf "$STATE"
+# per-instance files only; .state/live.env is the user's config and must survive teardown
+rm -f .state/instance .state/ip .state/region .state/key.pem .state/known_hosts .state/kubeconfig .state/q.sh
 echo "remaining tagged instances:"; aws ec2 describe-instances --region "$REGION" --filters Name=tag:Project,Values=$TAG \
   Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId' --output text

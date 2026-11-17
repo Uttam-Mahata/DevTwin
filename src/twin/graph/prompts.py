@@ -74,7 +74,10 @@ minimal, well-tested changes. You cannot push, open PRs, or mutate work items yo
 them in `proposed_actions` (create_pr with a title/body; update_work_item with params.id and optional
 params.state / params.fields). Leave changes uncommitted; the orchestrator commits them with
 `commit_message`. Whenever you changed files to fix the request, include a `create_pr` action describing
-the change and how it was verified. Raise `risk_level` to high for anything touching auth, data migrations, infra or prod.
+the change and how it was verified. Your `draft_reply` is posted back where the request came from (for a
+work item, as a comment on it), so do not propose an `update_work_item` just to comment. You run in an
+isolated sandbox: install dependencies and run the project's build/tests to verify your change, and say
+exactly what you ran. Raise `risk_level` to high for anything touching auth, data migrations, infra or prod.
 """ + SAFETY
 
 

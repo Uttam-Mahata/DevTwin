@@ -34,7 +34,7 @@ twins:
     channels:
       - provider: gchat
         settings:
-          credentials_file: /var/secrets/uttam.gws_credentials.json   # `gws auth export` output
+          credentials_file: /var/secrets/uttam.gws_credentials.json   # `gws auth export --unmasked` output
           config_dir: /workspace/twins/uttam/gws                      # writable cache
           gcp_project: ${GCP_PROJECT}
           subscriptions:

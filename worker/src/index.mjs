@@ -11,7 +11,12 @@ import { evaluate, DEFAULT_DENY_PATHS } from "./policy.mjs";
 
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 
-async function readStdin() {
+async function readRequest() {
+  // gVisor sandbox pods get the request as a mounted file; the subprocess backend pipes it on stdin.
+  if (process.env.TWIN_REQUEST_FILE) {
+    const { readFile } = await import("node:fs/promises");
+    return JSON.parse(await readFile(process.env.TWIN_REQUEST_FILE, "utf8"));
+  }
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -62,12 +67,47 @@ export function buildOptions(req, abortController) {
     env: { ...process.env, ...(req.env || {}), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
     stderr: (d) => process.stderr.write(d),
   };
+  // When an outer sandbox (gVisor) isolates the worker, Claude Code's own bubblewrap sandbox is redundant
+  // and cannot start without user namespaces; turn it off explicitly so Bash works.
+  if (req.builtinSandbox === false) opts.sandbox = { enabled: false };
   if (req.outputSchema) opts.outputFormat = { type: "json_schema", schema: req.outputSchema };
   return opts;
 }
 
+// Fail-closed egress gate for sandbox pods. NetworkPolicy rules are programmed a few seconds *after* a pod
+// starts, so wait until every internal target in TWIN_EGRESS_DENY_PROBES ("host:port,...") is unreachable
+// before the agent runs; if any is still reachable after the deadline, refuse to start.
+export async function egressGate(probes, { deadlineMs = 60_000, connectTimeoutMs = 1500 } = {}) {
+  const net = await import("node:net");
+  const reachable = (host, port) => new Promise((resolve) => {
+    const sock = net.connect({ host, port: Number(port) });
+    const done = (ok) => { sock.destroy(); resolve(ok); };
+    sock.setTimeout(connectTimeoutMs, () => done(false));
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+  const targets = probes.split(",").map((p) => p.trim()).filter(Boolean).map((p) => p.split(":"));
+  const start = Date.now();
+  while (Date.now() - start < deadlineMs) {
+    const open = [];
+    for (const [h, port] of targets) if (await reachable(h, port)) open.push(`${h}:${port}`);
+    if (open.length === 0) return { ok: true, waitedMs: Date.now() - start };
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return { ok: false, waitedMs: Date.now() - start };
+}
+
 async function main() {
-  const req = await readStdin();
+  const req = await readRequest();
+  if (process.env.TWIN_EGRESS_DENY_PROBES) {
+    const gate = await egressGate(process.env.TWIN_EGRESS_DENY_PROBES);
+    emit({ type: "gate", ok: gate.ok, waited_ms: gate.waitedMs });
+    if (!gate.ok) {
+      emit({ type: "result", subtype: "error_sandbox_network", is_error: true,
+             result: "sandbox egress policy not enforced (internal targets reachable); refusing to run" });
+      return;
+    }
+  }
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), req.timeoutMs ?? 300_000);
   let sessionId = req.resume || null;

@@ -51,3 +51,25 @@ def test_azdo_webhooks():
     [e] = ch.parse_webhook({}, pr)
     assert e.thread_id == "alice.azdo_pr_R1_7" and e.reply_ref == "9" and e.mentions_owner
     assert ch.parse_webhook({}, {"eventType": "build.complete"}) == []
+
+
+def test_azdo_pat_scoped_to_mcp_server_not_worker_env(tmp_path):
+    from twin.providers.azdo import AzureDevOpsCodeHost
+
+    pat = tmp_path / "pat"
+    pat.write_text("secret-pat")
+    host = AzureDevOpsCodeHost(ctx("azdo"), {"organization": "https://dev.azure.com/o", "pat_file": str(pat)})
+    srv = host.mcp_servers()["ado"]
+    assert srv["env"]["PERSONAL_ACCESS_TOKEN"] and "--authentication" in srv["args"] and "pat" in srv["args"]
+    assert not hasattr(host, "worker_env")
+
+
+def test_azdo_work_item_event_shape():
+    ch = AzureDevOpsChannel(ctx("azdo"), {"organization": "https://dev.azure.com/o", "project": "p"})
+    e = ch.work_item_event({"id": 7, "rev": 1, "fields": {
+        "System.WorkItemType": "Task", "System.Title": "Enhance responsiveness", "System.TeamProject": "p",
+        "System.Description": "<div>Make <b>challenges</b> page mobile friendly</div>",
+        "System.CreatedBy": {"uniqueName": "Bob@corp.com", "displayName": "Bob"}}}, reason="assigned")
+    assert e.thread_id == "alice.azdo_wi_7" and e.conversation == ConversationKind.WORK_ITEM
+    assert e.target == "p/7" and e.reply_ref == "7" and "challenges" in e.text and "<b>" not in e.text
+    assert e.sender_id == "bob@corp.com" and e.raw["url"].endswith("/p/_workitems/edit/7")

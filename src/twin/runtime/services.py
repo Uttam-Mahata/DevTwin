@@ -59,7 +59,7 @@ class Services:
     store: BaseStore
     checkpointer: BaseCheckpointSaver
     ledger: Ledger
-    bridge: WorkerBridge
+    bridge: Any  # WorkerBridge | SandboxPodBridge (same run() contract)
     twins: dict[str, TwinContext] = field(default_factory=dict)
     pool: Any = None
 
@@ -69,6 +69,19 @@ class Services:
 
     def twin(self, twin_id: str) -> TwinContext:
         return self.twins[twin_id]
+
+
+def make_engineer_bridge(settings: Settings):
+    if settings.worker_backend == "gvisor_pod":
+        from twin.execution.sandbox_pod import SandboxPodBridge
+
+        return SandboxPodBridge(image=settings.sandbox_image, pvc=settings.sandbox_pvc,
+                                workspace_root=str(settings.workspace), runtime_class=settings.sandbox_runtime_class,
+                                token_file=settings.claude_token_file, cpu=settings.sandbox_cpu,
+                                memory=settings.sandbox_memory, node_name=settings.sandbox_node_name or None)
+    if settings.worker_backend != "subprocess":
+        raise ValueError(f"unknown worker_backend {settings.worker_backend!r}")
+    return WorkerBridge(settings.worker_cmd, settings.claude_token_file)
 
 
 def build_twin(settings: Settings, topo: Topology, profile: TwinProfile) -> TwinContext:
@@ -89,7 +102,7 @@ async def open_services(settings: Settings, topo: Topology) -> AsyncIterator[Ser
     llm = registry.resolve("llms", topo.llm.provider)(settings, topo.llm.settings)
     embedder = registry.resolve("embedders", topo.embedder.provider)(topo.embedder.settings)
     sanitizer = registry.resolve("sanitizers", topo.sanitizer.provider)(topo.sanitizer.settings)
-    bridge = WorkerBridge(settings.worker_cmd, settings.claude_token_file)
+    bridge = make_engineer_bridge(settings)
     index = {"dims": embedder.dims, "embed": embedder.embed, "fields": ["text"]}
 
     twins = {p.id: build_twin(settings, topo, p) for p in topo.twins}

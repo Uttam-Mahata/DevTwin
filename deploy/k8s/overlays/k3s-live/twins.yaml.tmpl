@@ -1,0 +1,62 @@
+# Rendered by infra/ec2/live.sh (envsubst) into twins.yaml — never commit the rendered file.
+teams:
+  - id: ${TEAM_ID}
+    shared_episodic: true
+
+llm:
+  provider: claude_worker
+  settings:
+    model: sonnet
+    models: { triage: haiku, summarize: haiku }
+    engineer_model: sonnet
+    max_budget_usd: 0.25
+
+embedder:
+  provider: hashing
+  settings: { dims: 1536 }
+
+twins:
+  - id: ${TWIN_ID}
+    owner_email: ${OWNER_EMAIL}
+    display_name: ${OWNER_NAME}
+    team: ${TEAM_ID}
+    command_channel: gchat
+    self_dm_target: ${COMMAND_SPACE}
+    claude_token_file: /var/secrets/live.claude_oauth_token
+
+    channels:
+      - provider: gchat
+        settings:
+          credentials_file: /var/secrets/live.gws_credentials.json
+          config_dir: /workspace/twins/${TWIN_ID}/gws
+          keyring_backend: file
+          owner_user_ids: ["${OWNER_CHAT_USER}"]
+          poll_spaces: ["${COMMAND_SPACE}"]
+          poll_interval: 5
+      - provider: azdo
+        settings:
+          organization: https://dev.azure.com/${AZDO_ORG}
+          project: ${AZDO_PROJECT}
+          pat_file: /var/secrets/live.azdo_pat
+          owner_aliases: ["${AZDO_EMAIL}", "${OWNER_NAME}"]
+          poll: true
+          poll_interval: 20
+
+    codehosts:
+      - provider: azdo
+        settings:
+          organization: https://dev.azure.com/${AZDO_ORG}
+          project: ${AZDO_PROJECT}
+          pat_file: /var/secrets/live.azdo_pat
+
+    repos:
+      - name: ${REPO_NAME}
+        url: https://dev.azure.com/${AZDO_ORG}/${AZDO_PROJECT}/_git/${REPO_NAME}
+        base_ref: origin/main
+        codehost: azdo
+
+    # design-doc caps for turns/$; wall clock raised from 300s because a real web repo needs npm install/build
+    budgets: { max_turns: 25, max_budget_usd: 2.00, timeout_ms: 900000 }
+    governance:
+      rollout_phase: 1           # every outbound action waits for /approve in the command space
+      owned_services: ["${REPO_NAME}"]

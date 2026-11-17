@@ -54,3 +54,6 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# Rendered live config (personal ids)
+deploy/k8s/overlays/k3s-live/twins.yaml

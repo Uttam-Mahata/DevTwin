@@ -82,6 +82,34 @@ outside the phase-3 whitelist.
 * Egress is idempotent (ledger keyed by thread + event + action). Inbound events are de-duplicated in
   Postgres.
 
+## gVisor sandbox backend (`TWIN_WORKER_BACKEND=gvisor_pod`)
+
+Opt in with the `deploy/k8s/components/gvisor-sandbox` kustomize component. Each engineering run is a
+short-lived Pod with `runtimeClassName: gvisor`:
+
+* It runs under gVisor's user-space kernel (`runsc`) and as non-root, with no service-account token and
+  no capabilities.
+* It mounts only this task's self-contained checkout, plus a per-twin `~/.claude` for session resume.
+* A NetworkPolicy blocks cluster, private and metadata ranges. A fail-closed gate in the worker refuses
+  to start until Postgres, the orchestrator and metadata are confirmed unreachable, because policy rules
+  land a few seconds after pod start.
+* The only credential inside is the Claude token, in a one-shot Secret. Code-host credentials never
+  enter: credentialed MCP servers are dropped, and pushes and PRs stay in the orchestrator behind HITL.
+
+`infra/ec2/remote.sh` installs a pinned gVisor release on k3s and smoke-tests it.
+
+## Live test (real Google Chat + Azure DevOps)
+
+```bash
+cp infra/ec2/live.env.example infra/ec2/.state/live.env   # fill in; git-ignored
+# secrets in ~/.config/digital-twin/: claude_oauth_token, azdo_pat, gws_credentials.json (gws auth export --unmasked)
+INSTANCE_TYPE=t3.xlarge ./infra/ec2/up.sh && MODE=live ./infra/ec2/e2e.sh   # ...test... then ./infra/ec2/down.sh
+```
+
+The twin polls the command space and Azure DevOps (work items newly assigned to you), so no public
+webhook endpoint is needed. Approval requests and "✅ Done" summaries post to the command space.
+Finished work items are tagged `twin-handled`.
+
 ## Deviations from the design doc (deliberate)
 
 * **Bare clone instead of `--mirror`.** A mirror's `fetch --prune` deletes the local `twin/*`
