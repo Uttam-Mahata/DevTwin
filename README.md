@@ -21,7 +21,7 @@ action waits for your `/approve` until you turn on more autonomy.
                                                      └──────────────────────────────────────────┘
 ```
 
-Editable Excalidraw architecture diagram and draft launch copy: [docs/architecture.excalidraw](docs/architecture.excalidraw) · [docs/launch-content.md](docs/launch-content.md).
+Architecture: [PNG preview](docs/architecture.png) · [editable Excalidraw source](docs/architecture.excalidraw). Draft launch copy: [docs/launch-content.md](docs/launch-content.md).
 
 ## Layout
 
