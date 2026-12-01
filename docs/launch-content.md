@@ -35,20 +35,22 @@ of what leaves the system.
 
 ## LinkedIn post
 
-What would an engineering assistant look like if it could do more than answer questions—but still
-asked before taking action?
+What does it take to run an AI coding agent in Kubernetes without giving it the keys to the cluster?
 
-I'm building an autonomous engineering digital twin that connects Google Chat and Azure DevOps,
-uses team context to answer routine questions, and can investigate bugs in an isolated Git worktree.
+This digital twin has an optional gVisor backend that starts a short-lived Kubernetes Pod for each
+engineering task. The Pod uses the `gvisor` RuntimeClass (`runsc`), runs as non-root, drops Linux
+capabilities, applies `RuntimeDefault` seccomp, and has no service-account token.
 
-The architecture separates orchestration from execution: a checkpointed LangGraph pipeline handles
-context and triage, while a constrained Claude Agent SDK worker prepares engineering changes. A
-deterministic governance layer keeps outward actions behind human approval by default.
+The worker gets only that task’s self-contained checkout and its twin’s Claude session state. A
+NetworkPolicy limits outbound traffic to DNS and public HTTP(S), blocking cluster, private, and
+metadata ranges. Before work starts, a fail-closed check verifies the orchestrator, Postgres, and
+metadata endpoints are unreachable. The one-shot Secret with the Claude token is deleted when the
+Pod exits; code-host credentials stay in the orchestrator.
 
-The goal: useful automation with clear boundaries around credentials, code changes, and what gets
-sent. The system is extensible, multi-twin aware, and has an optional gVisor sandbox for engineering
-runs.
+The sandbox prepares work—it doesn’t push changes. Results return to the orchestrator’s governance
+layer, where human approval remains the gate for external actions.
 
-I’m exploring how to make AI engineering workflows capable, reviewable, and safe to operate.
+This is one way I’m exploring practical defense-in-depth for AI engineering workers on Kubernetes:
+isolate each run, limit what it can access, and keep the final decision with a person.
 
-#AIEngineering #DeveloperTools #HumanInTheLoop #OpenSource
+#Kubernetes #gVisor #AIEngineering #CloudNative #HumanInTheLoop
