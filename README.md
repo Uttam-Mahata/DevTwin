@@ -17,6 +17,18 @@ By default, DevTwin waits for your `/approve` before sending a reply or opening 
 
 [Edit the diagram in Excalidraw](docs/diagrams/devtwin.excalidraw)
 
+### Concurrent tickets
+
+Workers edit separate checkouts in parallel. The single orchestrator publishes one draft
+at a time per repository URL and target branch. Before pushing, it uses Git 2.38 or newer
+to simulate merging the proposed commit with the latest target. Azure DevOps also checks
+each active, same-repository `devtwin/` PR targeting that branch.
+
+A conflict stops publication and related work-item updates. The owner receives a private
+notice and can request a revision in the same thread. DevTwin retains the checkout and
+does not automatically rebase approved changes. These pairwise checks cannot detect
+behavioral incompatibilities or later changes. Run CI and check mergeability again at merge time.
+
 ## Layout
 
 | Path | What |
