@@ -8,8 +8,15 @@ By default, DevTwin waits for your `/approve` before sending a reply or opening 
 
 ## Supported integrations
 
-- **Google Chat** — Read and reply to messages as your own user through `gws`.
-- **Azure DevOps** — Track work items and open draft pull requests.
+| Workflow | Existing providers | New providers (preview) |
+| --- | --- | --- |
+| Chat messages and approvals | Google Chat via `gws` | Slack, Microsoft Teams chats |
+| Issues and work items | Azure Boards | Jira Cloud, GitHub Issues, GitLab Issues |
+| Pull and merge requests | Azure Repos | GitHub, GitLab.com, Bitbucket Cloud |
+
+See the [integration setup guide](docs/integrations.md) for credentials, event
+subscriptions, and limitations. Preview providers have been tested with simulated
+API responses. A local provider is available for offline testing.
 
 ## How it works
 
@@ -122,7 +129,7 @@ opened draft PR 66 and posted the reply. Task 79 has no approval recorded in thi
 
 Workers edit separate checkouts in parallel. The single orchestrator publishes one draft
 at a time per repository URL and target branch. Before pushing, it uses Git 2.38 or newer
-to simulate merging the proposed commit with the latest target. Azure DevOps also checks
+to simulate merging the proposed commit with the latest target. The built-in cloud code hosts also check
 each active, same-repository `devtwin/` PR targeting that branch.
 
 A conflict stops publication and related work-item updates. The owner receives a private

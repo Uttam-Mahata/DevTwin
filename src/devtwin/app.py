@@ -15,6 +15,7 @@ from devtwin.audit import audit
 from devtwin.config import Settings, Topology
 from devtwin.graph.builder import build_graph
 from devtwin.providers.local import LocalChannel
+from devtwin.providers.rest import SignedChannel
 from devtwin.runtime.services import open_services
 from devtwin.runtime.supervisor import Supervisor
 
@@ -77,14 +78,25 @@ def create_app(settings: Settings, topo: Topology, *, run_ingestion: bool = True
     @app.post("/hooks/{devtwin_id}/{channel}")
     async def webhook(devtwin_id: str, channel: str, request: Request,
                       authorization: str | None = Header(default=None)) -> dict[str, Any]:
-        if not _basic_ok(authorization, settings.azdo_webhook_secret):
-            raise HTTPException(401)
         svc = app.state.svc
         try:
             ch = svc.devtwin(devtwin_id).channels[channel]
         except KeyError:
             raise HTTPException(404, "unknown devtwin/channel") from None
-        events = ch.parse_webhook(dict(request.headers), await request.json())
+        if isinstance(ch, SignedChannel):
+            if not ch.verify(request.headers, await request.body()):
+                raise HTTPException(401)
+        elif not _basic_ok(authorization, settings.azdo_webhook_secret):
+            raise HTTPException(401)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError
+            if isinstance(ch, SignedChannel) and (response := ch.challenge(body)):
+                return response
+            events = ch.parse_webhook(dict(request.headers), body)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise HTTPException(400, "Invalid webhook payload or configuration") from exc
         return {"results": [await app.state.sup.handle(ev) for ev in events]}
 
     @app.post("/local/{devtwin_id}/{channel}/inject")

@@ -2,7 +2,7 @@
 
 Providers are resolved by (kind, name). Built-ins and third-party packages register through
 Python entry points (see pyproject ``[project.entry-points."devtwin.*"]``); code can also call
-``register()`` directly (handy in tests). Adding Slack, Teams, GitHub, Jira, GitLab... means writing
+``register()`` directly (handy in tests). Adding a custom provider means writing
 one class that satisfies the protocol in ``devtwin.providers.base`` and registering it — no core edits.
 """
 

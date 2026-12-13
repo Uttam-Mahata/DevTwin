@@ -1,6 +1,8 @@
 # Extending the devtwin
 
-## Add a provider (Slack, Teams, GitHub, Jira, GitLab, ...)
+## Add a custom provider
+
+For built-in providers, see [integration setup](integrations.md).
 
 1. Implement the protocol from `devtwin/providers/base.py`:
 
@@ -8,14 +10,14 @@
    from devtwin.providers.base import ChannelProvider
    from devtwin.domain import InboundEvent, OutboundMessage, ConversationKind, thread_key
 
-   class SlackChannel(ChannelProvider):
-       name = "slack"
+   class CustomChatChannel(ChannelProvider):
+       name = "customchat"
 
        async def events(self):                 # long-running stream (Socket Mode, RTM...)
            async for raw in self._socket():
                yield InboundEvent(
                    event_id=raw["event_id"], devtwin_id=self.devtwin.id, provider=self.ctx.instance,
-                   thread_id=thread_key(self.devtwin.id, "slack", raw["channel"], raw.get("thread_ts", raw["ts"])),
+                   thread_id=thread_key(self.devtwin.id, "customchat", raw["channel"], raw.get("thread_ts", raw["ts"])),
                    conversation=ConversationKind.DIRECT if raw["channel_type"] == "im" else ConversationKind.GROUP,
                    target=raw["channel"], reply_ref=raw.get("thread_ts", raw["ts"]),
                    sender_id=self._email(raw["user"]), text=raw["text"],
@@ -35,12 +37,12 @@
 
    ```toml
    [project.entry-points."devtwin.channels"]
-   slack = "devtwin_slack:SlackChannel"
+   customchat = "devtwin_customchat:CustomChatChannel"
    ```
 
-   or in code with `devtwin.registry.register("channels", "slack", SlackChannel)`.
+   or in code with `devtwin.registry.register("channels", "customchat", CustomChatChannel)`.
 
-3. Reference it in `devtwins.yaml`: `channels: [{provider: slack, settings: {...}}]`.
+3. Reference it in `devtwins.yaml`: `channels: [{provider: customchat, settings: {...}}]`.
 
 The graph, governance, memory and HITL stay the same. Providers only translate to and from the
 domain types. `sender_id` must equal `owner_email` for the owner's own messages, so the self-loop
