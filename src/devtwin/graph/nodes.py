@@ -21,7 +21,7 @@ from devtwin.execution.worker_bridge import WorkerRequest
 from devtwin.graph import prompts
 from devtwin.graph.governance import decide
 from devtwin.graph.state import DevTwinState
-from devtwin.runtime.services import Services, DevTwinContext
+from devtwin.runtime.services import DevTwinContext, Services
 
 
 def approx_tokens(text: str) -> int:
@@ -123,6 +123,7 @@ class Nodes:
         if intent == "deep_engineering" and not p.repos:
             intent = "quick_reply"
         repo = out.get("repo") if p.repo(out.get("repo") or "") else (p.repos[0].name if p.repos else None)
+        repo = getattr(tc.channels[ev.provider], "repo_name", None) or repo
         audit("graph.triage", intent=intent, risk=out.get("risk_level"), reason=out.get("reason"),
               **self._corr(state))
         return {"intent": intent, "risk_level": out.get("risk_level", "medium"), "repo": repo,
@@ -298,7 +299,9 @@ class Nodes:
                 continue
             if action.kind == ActionKind.CREATE_PR:
                 repo = p.repo(action.params.get("repo") or state.get("repo") or "")
-                linked = [state["reply_thread_key"]] if state["conversation"] == "work_item" else None
+                source = tc.channels[state["source"]]
+                linked = ([state["reply_thread_key"]] if state["conversation"] == "work_item"
+                          and source.name == host.name else None)
                 try:
                     rec = await host.create_draft_pr(
                         repo, Path(state["worktree_path"]), tc.worktrees.branch_for(state["thread_id"]),

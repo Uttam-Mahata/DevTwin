@@ -26,13 +26,21 @@ anthropic = ["anthropic>=0.40"]
 devtwin = "devtwin.cli:main"
 
 # Third-party providers register themselves through these entry-point groups,
-# e.g. in another package:  [project.entry-points."devtwin.channels"] slack = "devtwin_slack:SlackChannel"
+# e.g. in another package:  [project.entry-points."devtwin.channels"] customchat = "devtwin_customchat:CustomChatChannel"
 [project.entry-points."devtwin.channels"]
+slack = "devtwin.providers.chat:SlackChannel"
+teams = "devtwin.providers.chat:TeamsChannel"
+github = "devtwin.providers.issues:GitHubIssues"
+gitlab = "devtwin.providers.issues:GitLabIssues"
+jira = "devtwin.providers.issues:JiraChannel"
 gchat = "devtwin.providers.gchat:GoogleChatChannel"
 azdo = "devtwin.providers.azdo:AzureDevOpsChannel"
 local = "devtwin.providers.local:LocalChannel"
 
 [project.entry-points."devtwin.codehosts"]
+github = "devtwin.providers.forges:GitHubHost"
+gitlab = "devtwin.providers.forges:GitLabHost"
+bitbucket = "devtwin.providers.forges:BitbucketHost"
 azdo = "devtwin.providers.azdo:AzureDevOpsCodeHost"
 local = "devtwin.providers.local:LocalCodeHost"
 
