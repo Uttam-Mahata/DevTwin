@@ -17,7 +17,108 @@ By default, DevTwin waits for your `/approve` before sending a reply or opening 
 
 [Edit the diagram in Excalidraw](docs/diagrams/devtwin.excalidraw)
 
-### Concurrent tickets
+### DevTwin running on k3s
+
+In this single-node test on Amazon EC2, the DevTwin orchestrator and PostgreSQL pods
+were both ready with zero restarts when the screenshot was taken.
+
+![Terminal output from kubectl get pods -A showing both DevTwin pods 1/1 Ready and Running](docs/screenshots/devtwin-k3s-ec2.png)
+
+### Task 78 — From work item to draft PR
+
+#### Starting from a work item
+
+Task 78 asks DevTwin to add a solved-status filter to the challenge list and preserve
+the selected filters in the URL. It also requests a frontend build and a PR against `main`.
+
+![Task 78 describing the status filter, URL behavior, styling, and build requirements](docs/screenshots/devtwin-task-78.png)
+
+#### Reviewing a proposed change
+
+Before opening a draft PR, DevTwin sends the owner the proposed reply, a diff
+summary, and the estimated cost. In this example, the worker reports that it couldn't
+run the build, tests, or lint checks because the sandbox lacked `socat`. The owner
+can reply with `/approve` or `/reject` followed by the thread ID.
+
+![Chat approval request showing a proposed PR, skipped checks, estimated cost, and approval commands](docs/screenshots/devtwin-approval.png)
+
+#### After approval
+
+After the owner approved Task 78, DevTwin opened draft PR 65 and posted the reply.
+The confirmation links to the PR and notes that the build, tests, and lint checks
+still need to run before merging.
+
+![Chat confirmation for Task 78 showing the approval command, draft PR 65, and outstanding checks](docs/screenshots/devtwin-task-78-approved.png)
+
+### Tasks 79 and 80 — Parallel execution
+
+#### Two sandbox pods run at the same time
+
+The orchestrator started a separate sandbox pod for each task. Both pods were running
+when the first worker logged its tool calls.
+
+![Two sandbox pods running alongside the orchestrator and PostgreSQL on k3s](docs/screenshots/devtwin-parallel-pods.png)
+
+#### Task 79 waits for approval
+
+The following audit event shows why Task 79 paused. In supervised mode, the owner
+must approve the proposed actions before DevTwin can publish them.
+
+```json
+{
+  "ts": "2026-12-13T16:32:02.710006+00:00",
+  "kind": "audit",
+  "event": "graph.gate",
+  "gate": "interrupt",
+  "reason": "phase 1: supervised mode",
+  "risk": "medium",
+  "devtwin_id": "uttam",
+  "thread_id": "uttam.azdo_wi_79",
+  "claude_session_id": "[REDACTED]"
+}
+```
+
+#### Task 80 reports its verification results
+
+The second worker proposed changes to keyboard and focus handling in a confirmation
+dialog. Dependency installation and type checking passed. The build failed on an
+empty `/work/package.json`, even with the changes stashed. Unit tests and browser
+checks were still outstanding.
+
+![Task 80 approval request with the proposed changes, build error, and successful TypeScript check](docs/screenshots/devtwin-task-80-review.png)
+
+#### Task 80 receives approval and opens draft PR 66
+
+The chat confirmation links to draft PR 66. The posted reply still says the PR
+hasn't been opened, but the audit log below confirms its creation after approval.
+The build failure remains unresolved.
+
+![Task 80 chat confirmation linking to draft PR 66 and reporting the failed build](docs/screenshots/devtwin-task-80-approved.png)
+
+#### Draft PR 66 in the repository
+
+The repository shows draft PR 66 targeting `main` with no merge conflicts at the
+time of the check. The PR description records the failed build and outstanding tests.
+
+![Draft PR 66 for keyboard and focus handling, showing the merge status and verification results](docs/screenshots/devtwin-pr-66.png)
+
+#### Code changes in draft PR 66
+
+Commit `12deeca9` updates the confirmation dialog’s HTML and TypeScript. The diff
+shows how the dialog remembers the previously focused element and moves focus to
+the Cancel button when it opens.
+
+![Task 80 commit diff showing focus handling in the confirmation dialog](docs/screenshots/devtwin-task-80-diff.png)
+
+#### Audit log for both tasks
+
+The audit log shows both workers finishing and the orchestrator deleting their
+sandbox pods and temporary secrets. The owner approved Task 80, and DevTwin
+opened draft PR 66 and posted the reply. Task 79 has no approval recorded in this excerpt.
+
+![Audit log for Tasks 79 and 80 showing sandbox cleanup, approval requests, and draft PR 66 for Task 80](docs/screenshots/devtwin-audit-79-80.png)
+
+#### How DevTwin checks for conflicts
 
 Workers edit separate checkouts in parallel. The single orchestrator publishes one draft
 at a time per repository URL and target branch. Before pushing, it uses Git 2.38 or newer
