@@ -16,6 +16,7 @@ from langgraph.types import interrupt
 
 from devtwin.audit import audit
 from devtwin.domain import ActionKind, Episode, InboundEvent, OutboundMessage, ProposedAction, Risk
+from devtwin.execution.conflicts import MergeConflict
 from devtwin.execution.worker_bridge import WorkerRequest
 from devtwin.graph import prompts
 from devtwin.graph.governance import decide
@@ -282,7 +283,9 @@ class Nodes:
         receipts: dict[str, Any] = {}
         pr_url = ""
 
-        for i, a in enumerate(state.get("proposed_actions", [])):
+        # Validate the PR before posting any related work-item changes. Keep ledger keys stable.
+        actions = enumerate(state.get("proposed_actions", []))
+        for i, a in sorted(actions, key=lambda item: item[1]["kind"] != ActionKind.CREATE_PR):
             key = f"{base_key}:action:{i}"
             if done := await led.egress_done(p.id, key):
                 receipts[key] = done
@@ -296,9 +299,18 @@ class Nodes:
             if action.kind == ActionKind.CREATE_PR:
                 repo = p.repo(action.params.get("repo") or state.get("repo") or "")
                 linked = [state["reply_thread_key"]] if state["conversation"] == "work_item" else None
-                rec = await host.create_draft_pr(repo, Path(state["worktree_path"]),
-                                                 tc.worktrees.branch_for(state["thread_id"]),
-                                                 action.title, action.body, work_items=linked)
+                try:
+                    rec = await host.create_draft_pr(
+                        repo, Path(state["worktree_path"]), tc.worktrees.branch_for(state["thread_id"]),
+                        action.title, action.body, work_items=linked,
+                    )
+                except MergeConflict as exc:
+                    audit("egress.merge_conflict", branch=str(exc), **self._corr(state))
+                    await tc.command_channel.notify_owner(
+                        f"Draft PR blocked for {state['thread_id']}. Changes conflict with {exc}. "
+                        "The checkout is retained. Request a revised proposal in the same thread."
+                    )
+                    return {"outcome": "merge_conflict"}
                 pr_url = rec.get("url", "")
             else:
                 rec = await host.apply_action(action)

@@ -137,3 +137,24 @@ async def test_injection_flag_forces_hitl_and_delimits(harness):
     assert "delimiter_spoof" in snap.values["sanitizer_findings"]
     prompt = svc.bridge.calls[-1].prompt
     assert prompt.count("</external_input>") == 1
+
+
+async def test_conflict_after_approval_keeps_checkout_and_only_notifies_owner(harness):
+    svc, graph, sup, tmp = harness
+    ch = local(svc)
+    ev = ch.make_event("bug: add is broken", sender=MATE)
+    await sup.handle(ev)
+    await sup.drain()
+    src = tmp / "src"
+    (src / "app.py").write_text("def add(a, b):\n    return sum([a, b])\n")
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-am", "other ticket"],
+                   cwd=src, check=True)
+    subprocess.run(["git", "push", str(tmp / "remote.git"), "main"], cwd=src, check=True)
+    await sup.handle(ch.make_event(f"/approve {ev.thread_id}", sender=OWNER, target="local/self"))
+    await sup.drain()
+    snap = await graph.aget_state({"configurable": {"thread_id": ev.thread_id}})
+    assert snap.values["outcome"] == "merge_conflict"
+    assert svc.devtwin("alice").worktrees.path_for(ev.thread_id).exists()
+    assert all(m["target"] == "local/self" for m in ch.sent)
+    assert any("conflict" in m["text"] for m in ch.sent)
+    assert not any(r["kind"] == "draft_pr" for r in outbox(tmp))

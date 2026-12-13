@@ -17,6 +17,7 @@ from typing import Any
 
 from devtwin.config import RepoSpec
 from devtwin.domain import ConversationKind, InboundEvent, OutboundMessage, ProposedAction, thread_key
+from devtwin.execution.conflicts import check_proposal, publication_lock
 from devtwin.providers.base import ChannelProvider, CodeHostProvider, run_cmd
 
 
@@ -66,7 +67,10 @@ class LocalCodeHost(CodeHostProvider):
 
     async def create_draft_pr(self, repo: RepoSpec, worktree: Path, branch: str, title: str,
                               body: str, work_items: list[str] | None = None) -> dict[str, Any]:
-        await run_cmd(["git", "push", repo.url, f"HEAD:refs/heads/{branch}"], cwd=worktree, timeout=60)
+        target = repo.base_ref.removeprefix("origin/").removeprefix("refs/heads/")
+        async with publication_lock(repo.url, target):
+            head = await check_proposal(worktree, repo.url, target, [])
+            await run_cmd(["git", "push", repo.url, f"{head}:refs/heads/{branch}"], cwd=worktree, timeout=60)
         rec = {"kind": "draft_pr", "repo": repo.name, "branch": branch, "title": title, "body": body}
         if out := self.settings.get("outbox"):
             with open(out, "a") as fh:

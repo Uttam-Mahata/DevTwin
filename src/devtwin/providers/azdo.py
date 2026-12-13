@@ -36,6 +36,7 @@ from devtwin.domain import (
     ProposedAction,
     thread_key,
 )
+from devtwin.execution.conflicts import check_proposal, publication_lock
 from devtwin.providers.base import ChannelProvider, CodeHostProvider, run_cmd
 
 log = logging.getLogger(__name__)
@@ -258,17 +259,40 @@ class AzureDevOpsCodeHost(_AzdoMixin, CodeHostProvider):
     def _repo_name(self, repo: RepoSpec) -> str:
         return repo.url.rstrip("/").rsplit("/_git/", 1)[-1] if "/_git/" in repo.url else repo.name
 
+    async def _active_peers(self, repo: RepoSpec, target: str, branch: str) -> list[str]:
+        peers = []
+        size = 100
+        offset = 0
+        while True:
+            page = await self.az(
+                "repos", "pr", "list", "--status", "active", "--repository", self._repo_name(repo),
+                "--project", self.project, "--target-branch", target, "--skip", str(offset), "--top", str(size),
+            )
+            if not isinstance(page, list):
+                raise ValueError("Unexpected response listing active pull requests")
+            for pr in page:
+                source = pr["sourceRefName"].removeprefix("refs/heads/")
+                if source.startswith("devtwin/") and source != branch and not pr.get("forkSource"):
+                    peers.append(source)
+            if len(page) < size:
+                return peers
+            offset += len(page)
+
     async def create_draft_pr(self, repo: RepoSpec, worktree: Path, branch: str, title: str,
                               body: str, work_items: list[str] | None = None) -> dict[str, Any]:
         env = await self.git_auth_env()
-        await run_cmd(["git", "push", repo.url, f"HEAD:refs/heads/{branch}"], cwd=worktree, env=env, timeout=180)
-        target = repo.base_ref.split("/", 1)[-1]
-        pr = await self.az(
-            "repos", "pr", "create", "--draft", "true", "--repository", self._repo_name(repo),
-            "--project", self.settings.get("project", ""), "--source-branch", branch,
-            "--target-branch", target, "--title", title[:400], "--description", body[:4000],
-            *(["--work-items", *work_items] if work_items else []),
-        )
+        target = repo.base_ref.removeprefix("origin/").removeprefix("refs/heads/")
+        async with publication_lock(repo.url, target):
+            peers = await self._active_peers(repo, target, branch)
+            head = await check_proposal(worktree, repo.url, target, peers, env)
+            await run_cmd(["git", "push", repo.url, f"{head}:refs/heads/{branch}"],
+                          cwd=worktree, env=env, timeout=180)
+            pr = await self.az(
+                "repos", "pr", "create", "--draft", "true", "--repository", self._repo_name(repo),
+                "--project", self.settings.get("project", ""), "--source-branch", branch,
+                "--target-branch", target, "--title", title[:400], "--description", body[:4000],
+                *(["--work-items", *work_items] if work_items else []),
+            )
         pid = pr.get("pullRequestId")
         url = f"{self.org}/{self.project}/_git/{self._repo_name(repo)}/pullrequest/{pid}"
         return {"url": url, "id": pid}
