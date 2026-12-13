@@ -1,36 +1,21 @@
 # DevTwin
 
-DevTwin is a personal AI engineering agent. It listens on
-Google Chat (as your own user, via `gws`) and Azure DevOps. It answers routine questions from memory,
-fixes bugs in isolated git worktrees with the Claude Agent SDK, and opens **draft** PRs. Every outward
-action waits for your `/approve` until you turn on more autonomy.
+DevTwin is a personal AI engineering agent that connects to your communication channels and code
+repositories. It answers questions, investigates issues, writes code, and opens draft pull
+requests with configurable human oversight.
 
-```
- channels (gchat · azdo · local · <plugin>)          Kubernetes pod (single writer)
-   │ NDJSON / webhooks                ┌──────────────────────────────────────────────────────┐
-   └──► Supervisor ── dedup ── self-loop/command filter ── per-thread mutex                  │
-          │                                                                                  │
-          ▼  LangGraph StateGraph (checkpointed in Postgres after every node)                │
-   sanitize → RAG (pgvector) → STM compaction → triage ─┬─ quick_reply → draft ──┐            │
-                                                        └─ deep_engineering ─────┤            │
-                              Claude Agent SDK worker (Node) in git worktree ◄───┘            │
-                                         │ proposes actions, never executes writes            │
-                       governance (deterministic) ─ bypass ─────────────► egress + episodic   │
-                                 └─ request_approval → interrupt() ◄─ /approve · /reject      │
-                                                                         (self-DM)            │
-                                                     └──────────────────────────────────────────┘
-```
+By default, DevTwin waits for your `/approve` before sending a reply or opening a draft pull request.
 
-## Upgrading an existing installation
+## Supported integrations
 
-Reinstall the package and use the `devtwin` CLI. Rename your profile file to
-`config/devtwins.yaml`, use the `devtwins` key and update environment variables
-to the `DEVTWIN_` prefix. See [the sample configuration](config/devtwins.example.yaml).
-Update plugin entry points, webhook URLs and any clients using `devtwin_id`.
+- **Google Chat** — Read and reply to messages as your own user through `gws`.
+- **Azure DevOps** — Track work items and open draft pull requests.
 
-The rename changes Kubernetes resource names, database identifiers, memory namespaces
-and the `devtwin-handled` tag. Back up existing data and migrate state and tags before
-starting polling to avoid processing old events again. There is no automatic migration.
+## How it works
+
+![DevTwin routes incoming events to a quick reply or an engineering task, checks approval rules, then delivers approved actions and saves the outcome.](docs/diagrams/devtwin.png)
+
+[Edit the diagram in Excalidraw](docs/diagrams/devtwin.excalidraw)
 
 ## Layout
 
@@ -120,24 +105,5 @@ INSTANCE_TYPE=t3.xlarge ./infra/ec2/up.sh && MODE=live ./infra/ec2/e2e.sh   # ..
 The devtwin polls the command space and Azure DevOps (work items newly assigned to you), so no public
 webhook endpoint is needed. Approval requests and "✅ Done" summaries post to the command space.
 Finished work items are tagged `devtwin-handled`.
-
-## Deviations from the design doc (deliberate)
-
-* **Bare clone instead of `--mirror`.** A mirror's `fetch --prune` deletes the local `devtwin/*`
-  branches behind live worktrees, and mirror remotes reject refspec pushes. This layout uses
-  `clone --bare` with an `origin/*` refspec, so `origin/main` exists as the doc's provision command
-  expects.
-* **Separate approval nodes.** The approval notification is its own node (`request_approval`) before
-  `hitl_gate`. LangGraph replays an interrupted node on resume, so this keeps the owner from being
-  DM'd twice.
-* **Readiness via `/readyz`.** The probe checks every devtwin's providers, not one hard-coded
-  `gws auth status && az account show`, so it scales to multiple devtwins.
-* **StatefulSet update strategy.** StatefulSets have no `Recreate` strategy. With one replica,
-  `RollingUpdate` still guarantees at most one pod.
-* **Bundle approval.** A reply and its actions are approved as one bundle. A phase-2 draft PR goes
-  out on its own only when the reply announcing it may too.
-* **DevTwin-prefixed names.** Thread ids are prefixed with the devtwin id (`<devtwin>.gchat_<sha24>`), and the
-  memory namespaces gain a devtwin/team level (`("devtwin", id, "semantic", scope)`). This is what makes
-  multi-user hosting safe.
 
 See [docs/extending.md](docs/extending.md) for adding providers, devtwins and teams.
