@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from twin.config import Settings, TwinProfile
-from twin.domain import ConversationKind
-from twin.providers.azdo import AzureDevOpsChannel
-from twin.providers.base import ProviderContext
-from twin.providers.gchat import GoogleChatChannel
+from devtwin.config import Settings, DevTwinProfile
+from devtwin.domain import ConversationKind
+from devtwin.providers.azdo import AzureDevOpsChannel
+from devtwin.providers.base import ProviderContext
+from devtwin.providers.gchat import GoogleChatChannel
 
-P = TwinProfile(id="alice", owner_email="alice@corp.com", self_dm_target="spaces/SELF")
+P = DevTwinProfile(id="alice", owner_email="alice@corp.com", self_dm_target="spaces/SELF")
 
 
 def ctx(name):
@@ -54,7 +54,7 @@ def test_azdo_webhooks():
 
 
 def test_azdo_pat_scoped_to_mcp_server_not_worker_env(tmp_path):
-    from twin.providers.azdo import AzureDevOpsCodeHost
+    from devtwin.providers.azdo import AzureDevOpsCodeHost
 
     pat = tmp_path / "pat"
     pat.write_text("secret-pat")

@@ -1,5 +1,5 @@
 # Single image: Python control plane + Node 22 Claude Agent SDK worker + gws / az CLIs.
-# Build from the repo root:  docker build -f deploy/docker/Dockerfile -t digital-twin:dev .
+# Build from the repo root:  docker build -f deploy/docker/Dockerfile -t devtwin:dev .
 #   --build-arg INSTALL_AZ=0   skips the Azure CLI (~1 GB) for local/e2e images.
 FROM node:22-trixie-slim AS node
 
@@ -7,7 +7,7 @@ FROM python:3.12-slim-trixie
 ARG INSTALL_AZ=1
 ARG GWS_VERSION=0.22.5
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 UV_COMPILE_BYTECODE=1 \
-    TWIN_WORKER_CMD="node /app/worker/src/index.mjs" TWIN_WORKSPACE=/workspace
+    DEVTWIN_WORKER_CMD="node /app/worker/src/index.mjs" DEVTWIN_WORKSPACE=/workspace
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
@@ -23,18 +23,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
  && rm -rf /var/lib/apt/lists/*
 RUN npm install -g "@googleworkspace/cli@${GWS_VERSION}" && gws --version
 
-RUN useradd -m -u 10001 twin
+RUN useradd -m -u 10001 devtwin
 WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
-RUN uv sync --frozen --no-dev && chown -R twin /app
+RUN uv sync --frozen --no-dev && chown -R devtwin /app
 COPY worker/package.json worker/package-lock.json ./worker/
 RUN cd worker && npm ci --omit=dev
 COPY worker/src ./worker/src
-COPY CLAUDE.md /app/CLAUDE.md
+COPY AGENTS.md /app/AGENTS.md
 
-USER twin
-ENV PATH="/app/.venv/bin:$PATH" HOME=/home/twin
+USER devtwin
+ENV PATH="/app/.venv/bin:$PATH" HOME=/home/devtwin
 EXPOSE 8080
-CMD ["twin", "serve"]
+CMD ["devtwin", "serve"]

@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import pytest
 
-from twin.config import TwinProfile
-from twin.domain import thread_key
-from twin.graph.governance import decide
-from twin.runtime import commands
-from twin.security.sanitize import DelimiterSanitizer
+from devtwin.config import DevTwinProfile
+from devtwin.domain import thread_key
+from devtwin.graph.governance import decide
+from devtwin.runtime import commands
+from devtwin.security.sanitize import DelimiterSanitizer
 
 
 def profile(phase, **gov):
-    return TwinProfile(id="a", owner_email="o@x", governance={"rollout_phase": phase,
+    return DevTwinProfile(id="a", owner_email="o@x", governance={"rollout_phase": phase,
                                                               "known_teammates": ["m@x"], **gov})
 
 
@@ -69,13 +69,13 @@ def test_sanitizer_neutralises_delimiter_spoof():
 
 
 @pytest.mark.parametrize("bad", ["a.b", "a b", ""])
-def test_twin_id_validation(bad):
+def test_devtwin_id_validation(bad):
     with pytest.raises(ValueError):
-        TwinProfile(id=bad, owner_email="x")
+        DevTwinProfile(id=bad, owner_email="x")
 
 
 def test_audit_scrubs_secrets_but_not_paths():
-    from twin.audit import _scrub
+    from devtwin.audit import _scrub
 
     out = _scrub({"path": "/w", "api_key": "x", "token": "y", "patToken": "z", "keyboard": "k", "receipt": {"pat": "p"}})
     assert out["path"] == "/w" and out["keyboard"] == "k"
@@ -83,7 +83,7 @@ def test_audit_scrubs_secrets_but_not_paths():
 
 
 async def test_bridge_tolerates_session_in_correlation(tmp_path):
-    from twin.execution.worker_bridge import WorkerBridge, WorkerRequest
+    from devtwin.execution.worker_bridge import WorkerBridge, WorkerRequest
 
     fake = tmp_path / "w.sh"
     fake.write_text('#!/bin/sh\ncat >/dev/null\necho \'{"type":"denied","tool":"Bash","reason":"r"}\'\n'

@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 STATE=.state
-TAG=digital-twin-e2e
+TAG=devtwin-e2e
 REGION=$(cat "$STATE/region" 2>/dev/null || aws configure get region || echo us-east-1)
 
 IDS=$(aws ec2 describe-instances --region "$REGION" --filters Name=tag:Project,Values=$TAG \

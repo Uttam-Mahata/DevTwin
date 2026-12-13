@@ -34,7 +34,8 @@ kubeconfig
 *.kubeconfig
 
 # --- Local runtime config & data
-config/twins.yaml
+config/devtwins.yaml
+config/?wins.yaml
 config/*.local.yaml
 outbox.jsonl
 /workspace/
@@ -56,4 +57,5 @@ Thumbs.db
 *~
 
 # Rendered live config (personal ids)
-deploy/k8s/overlays/k3s-live/twins.yaml
+deploy/k8s/overlays/k3s-live/devtwins.yaml
+deploy/k8s/overlays/k3s-live/?wins.yaml

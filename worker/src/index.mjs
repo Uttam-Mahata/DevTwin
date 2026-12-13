@@ -6,16 +6,16 @@
 //   {"type":"result", ...}                     exactly once, last line
 // Exit code 0 even for budget/turn exhaustion — the result subtype carries that information.
 
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { readFileSync } from "node:fs";
 import { evaluate, DEFAULT_DENY_PATHS } from "./policy.mjs";
 
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 
 async function readRequest() {
   // gVisor sandbox pods get the request as a mounted file; the subprocess backend pipes it on stdin.
-  if (process.env.TWIN_REQUEST_FILE) {
+  if (process.env.DEVTWIN_REQUEST_FILE) {
     const { readFile } = await import("node:fs/promises");
-    return JSON.parse(await readFile(process.env.TWIN_REQUEST_FILE, "utf8"));
+    return JSON.parse(await readFile(process.env.DEVTWIN_REQUEST_FILE, "utf8"));
   }
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
@@ -52,7 +52,7 @@ export function buildOptions(req, abortController) {
     maxTurns: req.maxTurns ?? (engineer ? 25 : 2),
     maxBudgetUsd: req.maxBudgetUsd ?? 2.0,
     resume: req.resume || undefined,
-    // Procedural memory: ~/.claude (skills, CLAUDE.md) + the repo's CLAUDE.md.
+    // Preserve SDK settings and load shared worker instructions in the engineer prompt.
     settingSources: engineer ? ["user", "project"] : [],
     // "dontAsk": anything not pre-approved below is denied; hooks deny the dangerous subset of
     // what *is* approved. Nothing can prompt — there is no human on this TTY.
@@ -62,7 +62,12 @@ export function buildOptions(req, abortController) {
     mcpServers,
     hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
     systemPrompt: engineer
-      ? { type: "preset", preset: "claude_code", append: req.system || "" }
+      ? {
+          type: "preset",
+          preset: "claude_code",
+          append: [readFileSync(new URL("../../AGENTS.md", import.meta.url), "utf8"), req.system]
+            .filter(Boolean).join("\n\n"),
+        }
       : req.system || "You are a precise assistant. Answer only with the requested JSON.",
     env: { ...process.env, ...(req.env || {}), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
     stderr: (d) => process.stderr.write(d),
@@ -75,7 +80,7 @@ export function buildOptions(req, abortController) {
 }
 
 // Fail-closed egress gate for sandbox pods. NetworkPolicy rules are programmed a few seconds *after* a pod
-// starts, so wait until every internal target in TWIN_EGRESS_DENY_PROBES ("host:port,...") is unreachable
+// starts, so wait until every internal target in DEVTWIN_EGRESS_DENY_PROBES ("host:port,...") is unreachable
 // before the agent runs; if any is still reachable after the deadline, refuse to start.
 export async function egressGate(probes, { deadlineMs = 60_000, connectTimeoutMs = 1500 } = {}) {
   const net = await import("node:net");
@@ -98,9 +103,10 @@ export async function egressGate(probes, { deadlineMs = 60_000, connectTimeoutMs
 }
 
 async function main() {
+  const { query } = await import("@anthropic-ai/claude-agent-sdk");
   const req = await readRequest();
-  if (process.env.TWIN_EGRESS_DENY_PROBES) {
-    const gate = await egressGate(process.env.TWIN_EGRESS_DENY_PROBES);
+  if (process.env.DEVTWIN_EGRESS_DENY_PROBES) {
+    const gate = await egressGate(process.env.DEVTWIN_EGRESS_DENY_PROBES);
     emit({ type: "gate", ok: gate.ok, waited_ms: gate.waitedMs });
     if (!gate.ok) {
       emit({ type: "result", subtype: "error_sandbox_network", is_error: true,

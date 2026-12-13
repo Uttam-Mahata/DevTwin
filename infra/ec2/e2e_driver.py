@@ -2,7 +2,7 @@
 
 Covers: Postgres checkpointing + pgvector store, HITL interrupt/approve, crash resilience (pod killed
 while paused), event de-duplication across restarts, the real Claude worker fixing a bug in a git
-worktree, draft-PR push to a remote, shared team episodic memory, and twin isolation.
+worktree, draft-PR push to a remote, shared team episodic memory, and devtwin isolation.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ import sys
 import time
 import urllib.request
 
-NS = "digital-twin"
+NS = "devtwin"
 K = ["sudo", "k3s", "kubectl", "-n", NS]
-TOKEN = os.environ["TWIN_ADMIN_TOKEN"]
+TOKEN = os.environ["DEVTWIN_ADMIN_TOKEN"]
 PORT = 18080
 RUN = time.strftime("%H%M%S")   # unique ids per run: re-runs must not hit the dedup ledger
 _pf: subprocess.Popen | None = None
@@ -28,14 +28,14 @@ def sh(*args: str, check: bool = True) -> str:
 
 
 def kexec(cmd: str) -> str:
-    return sh(*K, "exec", "twin-orchestrator-0", "-c", "orchestrator", "--", "sh", "-c", cmd)
+    return sh(*K, "exec", "devtwin-orchestrator-0", "-c", "orchestrator", "--", "sh", "-c", cmd)
 
 
 def port_forward() -> None:
     global _pf
     if _pf:
         _pf.kill()
-    _pf = subprocess.Popen([*K, "port-forward", "pod/twin-orchestrator-0", f"{PORT}:8080"],
+    _pf = subprocess.Popen([*K, "port-forward", "pod/devtwin-orchestrator-0", f"{PORT}:8080"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(60):
         try:
@@ -54,8 +54,8 @@ def api(method: str, path: str, body: dict | None = None):
         return json.loads(r.read() or b"null")
 
 
-def inject(twin: str, **ev):
-    return api("POST", f"/local/{twin}/local/inject", ev)
+def inject(devtwin: str, **ev):
+    return api("POST", f"/local/{devtwin}/local/inject", ev)
 
 
 def state(tid: str):
@@ -87,8 +87,8 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 def restart_pod() -> None:
-    sh(*K, "delete", "pod", "twin-orchestrator-0", "--wait=true")
-    sh(*K, "wait", "--for=condition=Ready", "pod/twin-orchestrator-0", "--timeout=300s")
+    sh(*K, "delete", "pod", "devtwin-orchestrator-0", "--wait=true")
+    sh(*K, "wait", "--for=condition=Ready", "pod/devtwin-orchestrator-0", "--timeout=300s")
     port_forward()
 
 
@@ -132,9 +132,9 @@ def main() -> int:
     sent = wait_for(lambda: [m for m in outbox() if m.get("target") == "local/dm"], what="reply egress")
     check("approved (edited) reply sent", sent[-1]["text"] == "Billing is healthy — status.example.com", sent[-1]["text"])
 
-    # 5. twin isolation: twin e2e2 cannot approve e2e's threads
+    # 5. devtwin isolation: devtwin e2e2 cannot approve e2e's threads
     x = inject("e2e2", text=f"/approve {tid}", sender="owner2@e2e.test", target="local/self")
-    check("cross-twin approval forbidden", x["result"] == "forbidden", str(x))
+    check("cross-devtwin approval forbidden", x["result"] == "forbidden", str(x))
 
     # 6. deep engineering with the real Claude worker
     e = inject("e2e", text="Bug: add(2, 3) returns -1 and test_calc.py fails. Please fix calc.py and open a PR.",
@@ -152,11 +152,11 @@ def main() -> int:
     inject("e2e", text=f"/approve {etid}", sender="owner@e2e.test", target="local/self")
     prs = wait_for(lambda: [m for m in outbox() if m.get("kind") == "draft_pr"], what="draft PR")
     check("draft PR recorded after approval", bool(prs), prs[-1]["branch"])
-    branches = kexec("git -C /workspace/e2e/remote.git branch --list 'twin/*'")
-    check("branch pushed to remote", "twin/" in branches, branches.strip())
+    branches = kexec("git -C /workspace/e2e/remote.git branch --list 'devtwin/*'")
+    check("branch pushed to remote", "devtwin/" in branches, branches.strip())
     fixed = kexec(f"git -C /workspace/e2e/remote.git show {prs[-1]['branch']}:calc.py")
     check("pushed code contains the fix", "a + b" in fixed, fixed.strip())
-    ep = json.loads(kexec("twin search-memory team,e2e-team,episodic 2>/dev/null"))
+    ep = json.loads(kexec("devtwin search-memory team,e2e-team,episodic 2>/dev/null"))
     check("episode stored in shared team memory", len(ep) > 0, (ep[0]["text"] if ep else "")[:120])
 
     failed = [n for n, ok, _ in results if not ok]

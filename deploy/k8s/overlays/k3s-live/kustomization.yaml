@@ -1,20 +1,20 @@
 # Single-node k3s overlay for the LIVE test (real Google Chat + Azure DevOps), used by infra/ec2/live.sh.
-# twins.yaml is generated at deploy time from twins.yaml.tmpl and is git-ignored (personal ids).
+# devtwins.yaml is generated at deploy time from devtwins.yaml.tmpl and is git-ignored (personal ids).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: digital-twin
+namespace: devtwin
 resources:
   - ../../base
 components:
   - ../../components/gvisor-sandbox
 images:
-  - name: digital-twin
+  - name: devtwin
     newTag: live
 configMapGenerator:
-  - name: twin-config
-    files: [twins.yaml]
-  - name: twin-env
-    literals: [TWIN_LOG_LEVEL=INFO, TWIN_SANDBOX_IMAGE=digital-twin:live, TWIN_SANDBOX_CPU="2"]
+  - name: devtwin-config
+    files: [devtwins.yaml]
+  - name: devtwin-env
+    literals: [DEVTWIN_LOG_LEVEL=INFO, DEVTWIN_SANDBOX_IMAGE=devtwin:live, DEVTWIN_SANDBOX_CPU="2"]
 generatorOptions:
   disableNameSuffixHash: true
 patches:
@@ -23,7 +23,7 @@ patches:
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: local-path
-  - target: { kind: PersistentVolumeClaim, name: twin-pgbackup }
+  - target: { kind: PersistentVolumeClaim, name: devtwin-pgbackup }
     patch: |-
       - op: replace
         path: /spec/storageClassName
@@ -31,18 +31,15 @@ patches:
       - op: replace
         path: /spec/resources/requests/storage
         value: 1Gi
-  - target: { kind: StatefulSet, name: twin-orchestrator }
+  - target: { kind: StatefulSet, name: devtwin-orchestrator }
     patch: |-
       - op: add
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: Never
-      - op: add
-        path: /spec/template/spec/initContainers/0/imagePullPolicy
-        value: Never
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
         value: 5Gi
-  - target: { kind: StatefulSet, name: twin-postgres }
+  - target: { kind: StatefulSet, name: devtwin-postgres }
     patch: |-
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage

@@ -47,6 +47,7 @@ test("MCP writes denied, reads allowed", () => {
 test("buildOptions wires a PreToolUse hook that denies with SDK-shaped output", async () => {
   const { buildOptions } = await import("../src/index.mjs");
   const opts = buildOptions({ mode: "engineer", cwd, prompt: "x" }, new AbortController());
+  assert.match(opts.systemPrompt.append, /DevTwin task worker/);
   assert.equal(opts.permissionMode, "dontAsk");
   assert.deepEqual(opts.settingSources, ["user", "project"]);
   assert.equal(opts.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");

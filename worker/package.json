@@ -1,9 +1,9 @@
 {
-  "name": "twin-worker",
+  "name": "devtwin-worker",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Claude Agent SDK execution plane for the digital twin (one process per task, JSON in / NDJSON out)",
+  "description": "Claude Agent SDK execution plane for DevTwin (one process per task, JSON in / NDJSON out)",
   "main": "src/index.mjs",
   "engines": { "node": ">=22" },
   "scripts": {
