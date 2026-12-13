@@ -2,17 +2,17 @@
 # local channel/codehost (no real chat posts) but real Postgres+pgvector and the real Claude worker.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: digital-twin
+namespace: devtwin
 resources:
   - ../../base
 images:
-  - name: digital-twin
+  - name: devtwin
     newTag: e2e
 configMapGenerator:
-  - name: twin-config
-    files: [twins.yaml]
-  - name: twin-env
-    literals: [TWIN_LOG_LEVEL=INFO]
+  - name: devtwin-config
+    files: [devtwins.yaml]
+  - name: devtwin-env
+    literals: [DEVTWIN_LOG_LEVEL=INFO]
 generatorOptions:
   disableNameSuffixHash: true
 patches:
@@ -21,7 +21,7 @@ patches:
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: local-path
-  - target: { kind: PersistentVolumeClaim, name: twin-pgbackup }
+  - target: { kind: PersistentVolumeClaim, name: devtwin-pgbackup }
     patch: |-
       - op: replace
         path: /spec/storageClassName
@@ -29,18 +29,15 @@ patches:
       - op: replace
         path: /spec/resources/requests/storage
         value: 1Gi
-  - target: { kind: StatefulSet, name: twin-orchestrator }
+  - target: { kind: StatefulSet, name: devtwin-orchestrator }
     patch: |-
       - op: add
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: Never
-      - op: add
-        path: /spec/template/spec/initContainers/0/imagePullPolicy
-        value: Never
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
         value: 5Gi
-  - target: { kind: StatefulSet, name: twin-postgres }
+  - target: { kind: StatefulSet, name: devtwin-postgres }
     patch: |-
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage

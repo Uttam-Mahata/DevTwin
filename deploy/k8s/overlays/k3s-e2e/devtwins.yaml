@@ -1,0 +1,46 @@
+teams:
+  - id: e2e-team
+    shared_episodic: true
+
+llm:
+  provider: claude_worker
+  settings:
+    model: haiku
+    engineer_model: haiku
+    max_budget_usd: 0.10
+
+embedder:
+  provider: hashing
+  settings: { dims: 1536 }
+
+devtwins:
+  - id: e2e
+    owner_email: owner@e2e.test
+    display_name: E2E Owner
+    team: e2e-team
+    command_channel: local
+    self_dm_target: local/self
+    claude_token_file: /var/secrets/e2e.claude_oauth_token
+    channels:
+      - provider: local
+        settings: { outbox: /workspace/outbox.jsonl }
+    codehosts:
+      - provider: local
+        settings: { outbox: /workspace/outbox.jsonl }
+    repos:
+      - name: calc
+        url: /workspace/e2e/remote.git
+        base_ref: origin/main
+        codehost: local
+    budgets: { max_turns: 15, max_budget_usd: 0.50, timeout_ms: 240000 }
+    retrieval: { semantic_min_score: 0.2, episodic_min_score: 0.1 }
+    governance:
+      rollout_phase: 1
+      known_teammates: [mate@e2e.test]
+  - id: e2e2                         # second devtwin in the same deployment (multi-user check)
+    owner_email: owner2@e2e.test
+    team: e2e-team
+    command_channel: local
+    self_dm_target: local/self
+    channels:
+      - provider: local

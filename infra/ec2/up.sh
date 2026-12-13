@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 REGION=${AWS_REGION:-$(aws configure get region || echo us-east-1)}
 TYPE=${INSTANCE_TYPE:-t3.large}
 TTL_MIN=${TTL_MIN:-180}
-TAG=digital-twin-e2e
+TAG=devtwin-e2e
 STATE=.state; mkdir -p "$STATE"
 
 MYIP=$(curl -fsS https://checkip.amazonaws.com | tr -d '\n')
@@ -25,12 +25,12 @@ fi
 SG=$(aws ec2 describe-security-groups --region "$REGION" --filters Name=group-name,Values=$TAG Name=vpc-id,Values=$VPC \
       --query 'SecurityGroups[0].GroupId' --output text 2>/dev/null || true)
 if [ -z "$SG" ] || [ "$SG" = "None" ]; then
-  SG=$(aws ec2 create-security-group --region "$REGION" --group-name "$TAG" --description "digital-twin e2e (ssh from operator only)" \
+  SG=$(aws ec2 create-security-group --region "$REGION" --group-name "$TAG" --description "devtwin e2e (ssh from operator only)" \
         --vpc-id "$VPC" --tag-specifications "ResourceType=security-group,Tags=[{Key=Project,Value=$TAG}]" --query GroupId --output text)
 fi
 aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$SG" --protocol tcp --port 22 --cidr "$MYIP/32" >/dev/null 2>&1 || true
 
-USERDATA=$(printf '#!/bin/bash\nshutdown -h +%s "digital-twin e2e TTL reached"\n' "$TTL_MIN" | base64 -w0)
+USERDATA=$(printf '#!/bin/bash\nshutdown -h +%s "devtwin e2e TTL reached"\n' "$TTL_MIN" | base64 -w0)
 IID=$(aws ec2 run-instances --region "$REGION" --image-id "$AMI" --instance-type "$TYPE" --count 1 \
   --key-name "$TAG" --security-group-ids "$SG" \
   --instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}' \

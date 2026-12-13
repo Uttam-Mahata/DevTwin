@@ -9,17 +9,17 @@ resources:
   - rbac.yaml
   - networkpolicy.yaml
 patches:
-  - target: { kind: StatefulSet, name: twin-orchestrator }
+  - target: { kind: StatefulSet, name: devtwin-orchestrator }
     patch: |-
       - op: add
         path: /spec/template/spec/serviceAccountName
-        value: twin-orchestrator
+        value: devtwin-orchestrator
       - op: add
         path: /spec/template/spec/containers/0/env/-
-        value: { name: TWIN_WORKER_BACKEND, value: gvisor_pod }
+        value: { name: DEVTWIN_WORKER_BACKEND, value: gvisor_pod }
       - op: add
         path: /spec/template/spec/containers/0/env/-
-        value: { name: TWIN_SANDBOX_PVC, value: twin-workspace-twin-orchestrator-0 }
+        value: { name: DEVTWIN_SANDBOX_PVC, value: devtwin-workspace-devtwin-orchestrator-0 }
       - op: add
         path: /spec/template/spec/containers/0/env/-
-        value: { name: TWIN_SANDBOX_NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+        value: { name: DEVTWIN_SANDBOX_NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }

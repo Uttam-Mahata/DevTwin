@@ -13,8 +13,8 @@ def outbox(tmp):
     return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
 
 
-def local(svc, twin="alice"):
-    return svc.twin(twin).channels["local"]
+def local(svc, devtwin="alice"):
+    return svc.devtwin(devtwin).channels["local"]
 
 
 async def test_self_loop_and_dedup(harness):
@@ -32,7 +32,7 @@ async def test_self_loop_and_dedup(harness):
 async def test_quick_reply_phase1_requires_approval_then_egress(harness):
     svc, graph, sup, tmp = harness
     ch = local(svc)
-    p = svc.twin("alice").profile
+    p = svc.devtwin("alice").profile
     await svc.memory.remember(p, "The billing API status page is at status.example.com and it is healthy")
     ev = ch.make_event("What is the billing API status?", sender=MATE, conversation="direct", target="local/dm")
     await sup.handle(ev)
@@ -62,7 +62,7 @@ async def test_quick_reply_phase1_requires_approval_then_egress(harness):
 async def test_phase2_trusted_dm_autonomous(harness):
     svc, graph, sup, tmp = harness
     ch = local(svc)
-    await svc.memory.remember(svc.twin("alice").profile, "Deploy freeze starts Friday at noon")
+    await svc.memory.remember(svc.devtwin("alice").profile, "Deploy freeze starts Friday at noon")
     ev = ch.make_event("When does the deploy freeze start?", sender=MATE, conversation="direct", target="local/dm")
     await sup.handle(ev)
     await sup.drain()
@@ -88,14 +88,14 @@ async def test_deep_engineering_worktree_pr_and_episode(harness):
     await sup.handle(ch.make_event(f"/approve {ev.thread_id}", sender=OWNER, target="local/self"))
     await sup.drain()
     prs = [r for r in outbox(tmp) if r["kind"] == "draft_pr"]
-    assert prs and prs[0]["branch"].startswith("twin/")
+    assert prs and prs[0]["branch"].startswith("devtwin/")
     branches = subprocess.run(["git", "-C", str(tmp / "remote.git"), "branch"], capture_output=True, text=True).stdout
-    assert "twin/" in branches
+    assert "devtwin/" in branches
     reply = [m for m in ch.sent if m["target"] == "local/space"][-1]
-    assert "Draft PR: local://svc/pr/twin/" in reply["text"]
-    # episodic memory is retrievable by the teammate twin (shared team tier)
-    bob = svc.twin("bob")
-    hits = await svc.memory.recall_episodic(bob.profile.model_copy(update={"retrieval": svc.twin("alice").profile.retrieval}),
+    assert "Draft PR: local://svc/pr/devtwin/" in reply["text"]
+    # episodic memory is retrievable by the teammate devtwin (shared team tier)
+    bob = svc.devtwin("bob")
+    hits = await svc.memory.recall_episodic(bob.profile.model_copy(update={"retrieval": svc.devtwin("alice").profile.retrieval}),
                                             bob.team, "add subtracts instead of adding")
     assert hits and "use +" in hits[0].text
     # follow-up in same thread resumes the same Claude session
@@ -110,7 +110,7 @@ async def test_reject_cleans_worktree(harness):
     ev = ch.make_event("bug: add is broken", sender=MATE)
     await sup.handle(ev)
     await sup.drain()
-    wt = svc.twin("alice").worktrees.path_for(ev.thread_id)
+    wt = svc.devtwin("alice").worktrees.path_for(ev.thread_id)
     assert wt.exists()
     await sup.handle(ch.make_event(f"/reject {ev.thread_id} not now", sender=OWNER, target="local/self"))
     await sup.drain()
@@ -118,7 +118,7 @@ async def test_reject_cleans_worktree(harness):
     assert not [r for r in outbox(tmp) if r["kind"] == "draft_pr"]
 
 
-async def test_cross_twin_approval_forbidden(harness):
+async def test_cross_devtwin_approval_forbidden(harness):
     svc, graph, sup, tmp = harness
     ev = local(svc).make_event("bug: add is broken", sender=MATE)
     await sup.handle(ev)

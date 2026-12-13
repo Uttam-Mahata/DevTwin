@@ -239,7 +239,7 @@ wheels = [
 ]
 
 [[package]]
-name = "digital-twin"
+name = "devtwin"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

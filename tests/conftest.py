@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from twin import registry
-from twin.config import Settings, Topology
-from twin.execution.worker_bridge import WorkerResult
-from twin.graph.builder import build_graph
-from twin.runtime.services import open_services
-from twin.runtime.supervisor import Supervisor
+from devtwin import registry
+from devtwin.config import Settings, Topology
+from devtwin.execution.worker_bridge import WorkerResult
+from devtwin.graph.builder import build_graph
+from devtwin.runtime.services import open_services
+from devtwin.runtime.supervisor import Supervisor
 
 OWNER = "owner@example.com"
 MATE = "mate@example.com"
@@ -19,7 +19,7 @@ MATE = "mate@example.com"
 def topology(tmp: Path, phase: int = 1, **gov) -> Topology:
     return Topology.model_validate({
         "teams": [{"id": "platform", "shared_episodic": True}],
-        "twins": [{
+        "devtwins": [{
             "id": "alice", "owner_email": OWNER, "display_name": "Alice", "team": "platform",
             "command_channel": "local", "self_dm_target": "local/self",
             "channels": [{"provider": "local", "settings": {"outbox": str(tmp / "outbox.jsonl")}}],

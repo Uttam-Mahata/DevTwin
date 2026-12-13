@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Runs ON the EC2 instance: install docker + single-node k3s, build & import the image, deploy an
-# overlay, then (MODE=e2e) run the e2e driver. Expects the repo at ~/digital-twin and secret files in
-# ~/twin-secrets/ (mode 600), which are loaded into the twin-secrets Secret and then shredded.
+# overlay, then (MODE=e2e) run the e2e driver. Expects the repo at ~/devtwin and secret files in
+# ~/devtwin-secrets/ (mode 600), which are loaded into the devtwin-secrets Secret and then shredded.
 #   MODE=e2e  (default) local channel/codehost, image without Azure CLI, runs e2e_driver.py
 #   MODE=live real Google Chat + Azure DevOps (k3s-live overlay), image with Azure CLI
 set -euo pipefail
-cd ~/digital-twin
+cd ~/devtwin
 MODE=${MODE:-e2e}
 case "$MODE" in
   e2e)  OVERLAY=k3s-e2e;  TAG=e2e;  INSTALL_AZ=0; GVISOR=${GVISOR:-0} ;;
@@ -59,37 +59,37 @@ if [ "$GVISOR" = 1 ]; then
 fi
 
 echo "== build image ($MODE)"
-sudo docker build -q --build-arg INSTALL_AZ=$INSTALL_AZ -f deploy/docker/Dockerfile -t digital-twin:$TAG . >/dev/null
-sudo docker save digital-twin:$TAG | sudo k3s ctr images import - >/dev/null
+sudo docker build -q --build-arg INSTALL_AZ=$INSTALL_AZ -f deploy/docker/Dockerfile -t devtwin:$TAG . >/dev/null
+sudo docker save devtwin:$TAG | sudo k3s ctr images import - >/dev/null
 
 echo "== secrets"
 $K apply -f deploy/k8s/base/namespace.yaml >/dev/null
 # Reuse existing secrets on re-runs: Postgres only applies POSTGRES_PASSWORD when it first initialises
 # its volume, so rotating it here would lock the app out of an existing database.
-get() { $K -n digital-twin get secret "$1" -o jsonpath="{.data.$2}" 2>/dev/null | base64 -d || true; }
-PGPW=$(get twin-postgres password); [ -n "$PGPW" ] || PGPW=$(openssl rand -hex 16)
-ADMIN=$(get twin-admin token); [ -n "$ADMIN" ] || ADMIN=$(openssl rand -hex 24)
-$K -n digital-twin create secret generic twin-postgres --from-literal=password="$PGPW" \
-  --from-literal=url="postgresql://twin:$PGPW@twin-postgres:5432/twin?sslmode=disable" --dry-run=client -o yaml | $K apply -f - >/dev/null
-$K -n digital-twin create secret generic twin-admin --from-literal=token="$ADMIN" --dry-run=client -o yaml | $K apply -f - >/dev/null
-if [ -d "$HOME/twin-secrets" ]; then
-  args=(); for f in "$HOME"/twin-secrets/*; do args+=(--from-file="$(basename "$f")=$f"); done
-  $K -n digital-twin create secret generic twin-secrets "${args[@]}" --dry-run=client -o yaml | $K apply -f - >/dev/null
-  shred -u "$HOME"/twin-secrets/* && rmdir "$HOME/twin-secrets"
+get() { $K -n devtwin get secret "$1" -o jsonpath="{.data.$2}" 2>/dev/null | base64 -d || true; }
+PGPW=$(get devtwin-postgres password); [ -n "$PGPW" ] || PGPW=$(openssl rand -hex 16)
+ADMIN=$(get devtwin-admin token); [ -n "$ADMIN" ] || ADMIN=$(openssl rand -hex 24)
+$K -n devtwin create secret generic devtwin-postgres --from-literal=password="$PGPW" \
+  --from-literal=url="postgresql://devtwin:$PGPW@devtwin-postgres:5432/devtwin?sslmode=disable" --dry-run=client -o yaml | $K apply -f - >/dev/null
+$K -n devtwin create secret generic devtwin-admin --from-literal=token="$ADMIN" --dry-run=client -o yaml | $K apply -f - >/dev/null
+if [ -d "$HOME/devtwin-secrets" ]; then
+  args=(); for f in "$HOME"/devtwin-secrets/*; do args+=(--from-file="$(basename "$f")=$f"); done
+  $K -n devtwin create secret generic devtwin-secrets "${args[@]}" --dry-run=client -o yaml | $K apply -f - >/dev/null
+  shred -u "$HOME"/devtwin-secrets/* && rmdir "$HOME/devtwin-secrets"
 fi
 
 echo "== deploy ($OVERLAY)"
 $K apply -k deploy/k8s/overlays/$OVERLAY >/dev/null
 # same image tag on rebuilds: force the pod to pick up the freshly imported image
-$K -n digital-twin delete pod twin-orchestrator-0 --ignore-not-found --wait=true >/dev/null
-$K -n digital-twin rollout status statefulset/twin-postgres --timeout=300s
-$K -n digital-twin wait --for=create pod/twin-orchestrator-0 --timeout=120s >/dev/null
-$K -n digital-twin wait --for=condition=Ready pod/twin-orchestrator-0 --timeout=600s
-rm -f deploy/k8s/overlays/k3s-live/twins.yaml   # rendered live config now lives only in the ConfigMap
+$K -n devtwin delete pod devtwin-orchestrator-0 --ignore-not-found --wait=true >/dev/null
+$K -n devtwin rollout status statefulset/devtwin-postgres --timeout=300s
+$K -n devtwin wait --for=create pod/devtwin-orchestrator-0 --timeout=120s >/dev/null
+$K -n devtwin wait --for=condition=Ready pod/devtwin-orchestrator-0 --timeout=600s
+rm -f deploy/k8s/overlays/k3s-live/devtwins.yaml   # rendered live config now lives only in the ConfigMap
 
 if [ "$MODE" = e2e ]; then
   echo "== e2e"
-  TWIN_ADMIN_TOKEN="$ADMIN" python3 infra/ec2/e2e_driver.py
+  DEVTWIN_ADMIN_TOKEN="$ADMIN" python3 infra/ec2/e2e_driver.py
 else
-  echo "== live twin is running"
+  echo "== live devtwin is running"
 fi

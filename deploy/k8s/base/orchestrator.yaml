@@ -1,51 +1,45 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: twin-orchestrator
+  name: devtwin-orchestrator
 spec:
-  selector: { app: twin-orchestrator }
+  selector: { app: devtwin-orchestrator }
   ports: [{ name: http, port: 80, targetPort: 8080 }]
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: twin-orchestrator
+  name: devtwin-orchestrator
 spec:
-  serviceName: twin-orchestrator
+  serviceName: devtwin-orchestrator
   replicas: 1                       # single writer: keyed mutexes are in-process
   # StatefulSets have no "Recreate"; with one replica, RollingUpdate terminates the old pod first,
   # which gives the same at-most-one-pod guarantee the design asks for.
   updateStrategy: { type: RollingUpdate }
   podManagementPolicy: OrderedReady
   selector:
-    matchLabels: { app: twin-orchestrator }
+    matchLabels: { app: devtwin-orchestrator }
   template:
     metadata:
-      labels: { app: twin-orchestrator }
+      labels: { app: devtwin-orchestrator }
     spec:
       securityContext: { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }
       terminationGracePeriodSeconds: 60
-      initContainers:
-        - name: seed-procedural-memory
-          image: digital-twin:latest
-          command: ["/bin/sh", "-c", "mkdir -p /home/twin/.claude && [ -f /home/twin/.claude/CLAUDE.md ] || cp /app/CLAUDE.md /home/twin/.claude/CLAUDE.md"]
-          volumeMounts:
-            - { name: twin-workspace, mountPath: /home/twin/.claude, subPath: claude }
       containers:
         - name: orchestrator
-          image: digital-twin:latest
-          args: ["twin", "serve"]
+          image: devtwin:latest
+          args: ["devtwin", "serve"]
           envFrom:
-            - configMapRef: { name: twin-env }
+            - configMapRef: { name: devtwin-env }
           env:
-            - { name: TWIN_CONFIG_FILE, value: /etc/twin/twins.yaml }
-            - { name: TWIN_WORKSPACE, value: /workspace }
-            - name: TWIN_DATABASE_URL
-              valueFrom: { secretKeyRef: { name: twin-postgres, key: url } }
-            - name: TWIN_ADMIN_TOKEN
-              valueFrom: { secretKeyRef: { name: twin-admin, key: token } }
-            - name: TWIN_AZDO_WEBHOOK_SECRET
-              valueFrom: { secretKeyRef: { name: twin-admin, key: webhook_secret, optional: true } }
+            - { name: DEVTWIN_CONFIG_FILE, value: /etc/devtwin/devtwins.yaml }
+            - { name: DEVTWIN_WORKSPACE, value: /workspace }
+            - name: DEVTWIN_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: devtwin-postgres, key: url } }
+            - name: DEVTWIN_ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: devtwin-admin, key: token } }
+            - name: DEVTWIN_AZDO_WEBHOOK_SECRET
+              valueFrom: { secretKeyRef: { name: devtwin-admin, key: webhook_secret, optional: true } }
           ports: [{ containerPort: 8080, name: http }]
           # First boot runs DB migrations and opens provider sessions; give it up to 5 minutes.
           startupProbe:
@@ -55,8 +49,8 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 30
-          # /readyz checks every twin's providers (gws auth status, az/PAT reachability...) so token
-          # expiry shows up as NotReady early, for every twin in the deployment.
+          # /readyz checks every devtwin's providers (gws auth status, az/PAT reachability...) so token
+          # expiry shows up as NotReady early, for every devtwin in the deployment.
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 60
@@ -66,19 +60,19 @@ spec:
             requests: { cpu: 1000m, memory: 2Gi }
             limits: { cpu: 2000m, memory: 4Gi }
           volumeMounts:
-            - { name: twin-workspace, mountPath: /workspace, subPath: workspace }
-            - { name: twin-workspace, mountPath: /home/twin/.claude, subPath: claude }
-            - { name: config, mountPath: /etc/twin, readOnly: true }
+            - { name: devtwin-workspace, mountPath: /workspace, subPath: workspace }
+            - { name: devtwin-workspace, mountPath: /home/devtwin/.claude, subPath: claude }
+            - { name: config, mountPath: /etc/devtwin, readOnly: true }
             - { name: secrets, mountPath: /var/secrets, readOnly: true }
       volumes:
         - name: config
-          configMap: { name: twin-config }
+          configMap: { name: devtwin-config }
         - name: secrets
           projected:
             sources:
-              - secret: { name: twin-secrets }
+              - secret: { name: devtwin-secrets }
   volumeClaimTemplates:
-    - metadata: { name: twin-workspace }
+    - metadata: { name: devtwin-workspace }
       spec:
         accessModes: [ReadWriteOnce]
         storageClassName: ssd
@@ -88,7 +82,7 @@ spec:
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: twin-gc
+  name: devtwin-gc
 spec:
   schedule: "0 */6 * * *"
   concurrencyPolicy: Forbid
@@ -102,9 +96,9 @@ spec:
               image: curlimages/curl:8.11.1
               env:
                 - name: TOKEN
-                  valueFrom: { secretKeyRef: { name: twin-admin, key: token } }
+                  valueFrom: { secretKeyRef: { name: devtwin-admin, key: token } }
               command: ["/bin/sh", "-c"]
               args:
                 - >-
-                  curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://twin-orchestrator/admin/sync-mirrors &&
-                  curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "http://twin-orchestrator/admin/gc?max_idle_hours=48"
+                  curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://devtwin-orchestrator/admin/sync-mirrors &&
+                  curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "http://devtwin-orchestrator/admin/gc?max_idle_hours=48"

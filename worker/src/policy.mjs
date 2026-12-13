@@ -15,7 +15,7 @@ export const DEFAULT_DENY_PATHS = [
   "/proc",
   "/etc/shadow",
   path.join(HOME, ".config/gws"),
-  path.join(HOME, ".config/digital-twin"),
+  path.join(HOME, ".config/devtwin"),
   path.join(HOME, ".claude"),
   path.join(HOME, ".azure"),
   path.join(HOME, ".aws"),
