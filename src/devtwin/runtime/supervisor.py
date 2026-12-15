@@ -171,6 +171,35 @@ class Supervisor:
             audit("memory.remember", devtwin_id=p.id, scope=cmd.scope, team=cmd.team)
             await tc.command_channel.notify_owner(f"🧠 remembered ({'team' if cmd.team else 'personal'}/{cmd.scope})")
             return "remembered"
+        if cmd.name == "tasks":
+            tasks = await self.svc.memory.list_recent_tasks(p, tc.team, limit=cmd.limit)
+            audit("memory.tasks", devtwin_id=p.id, count=len(tasks), limit=cmd.limit)
+            if not tasks:
+                await tc.command_channel.notify_owner("📋 No completed tasks recorded yet.")
+            else:
+                lines = [f"📋 *Recent tasks* ({len(tasks)}):"]
+                for t in tasks:
+                    ts = str(t.get("completed_at") or "")[:19].replace("T", " ")
+                    tid = t.get("thread_id", "")
+                    intent = t.get("intent", "")
+                    outcome = t.get("outcome", "")
+                    repo = t.get("repo") or ""
+                    pr_url = t.get("pr_url") or ""
+                    summary = (
+                        t.get("problem") or t.get("request_summary") or t.get("reply_summary") or ""
+                    ).splitlines()[0][:120]
+                    head = f"• `{tid}` [{outcome}/{intent}]"
+                    if repo:
+                        head += f" ({repo})"
+                    if ts:
+                        head += f" — {ts}"
+                    if summary:
+                        head += f": {summary}"
+                    if pr_url:
+                        head += f" ({pr_url})"
+                    lines.append(head)
+                await tc.command_channel.notify_owner("\n".join(lines))
+            return "tasks"
         devtwin_id, _ = split_thread_key(cmd.thread_id)
         if devtwin_id != p.id:
             audit("hitl.denied", reason="thread belongs to another devtwin", devtwin_id=p.id, thread_id=cmd.thread_id)

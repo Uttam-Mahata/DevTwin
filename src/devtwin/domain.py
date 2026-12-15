@@ -112,3 +112,22 @@ class Episode(BaseModel):
     root_cause: str = ""
     resolution: str = ""
     pr_url: str = ""
+
+
+class TaskRecord(BaseModel):
+    thread_id: str
+    devtwin_id: str
+    intent: str
+    source: str
+    target: str
+    repo: str = ""
+    sender: str = ""
+    request_summary: str = ""
+    outcome: str = "sent"
+    reply_summary: str = ""
+    pr_url: str = ""
+    diff_stat: str = ""
+    problem: str = ""
+    root_cause: str = ""
+    resolution: str = ""
+    completed_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())

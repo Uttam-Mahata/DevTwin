@@ -20,6 +20,7 @@ Kind = Literal[
     "sandboxes",
     "locks",
     "telemetry",
+    "memory",
 ]
 
 _SINGULAR: dict[str, str] = {
@@ -31,6 +32,7 @@ _SINGULAR: dict[str, str] = {
     "sandboxes": "sandbox",
     "locks": "lock",
     "telemetry": "telemetry",
+    "memory": "memory",
 }
 
 _registry: dict[str, dict[str, type]] = {}

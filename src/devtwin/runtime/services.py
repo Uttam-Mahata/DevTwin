@@ -78,9 +78,12 @@ class Services:
     pool: Any = None
     locks: LockProvider = field(default_factory=MemoryLockProvider)
     telemetry: TelemetryProvider = field(default_factory=AuditTelemetryProvider)
+    _memory: Any = None
 
     @property
     def memory(self) -> LongTermMemory:
+        if self._memory is not None:
+            return self._memory
         return LongTermMemory(self.store)
 
     def devtwin(self, devtwin_id: str) -> DevTwinContext:
@@ -146,6 +149,18 @@ def make_telemetry(topo: Topology) -> TelemetryProvider:
     return cls(settings=opts)
 
 
+def make_memory(topo: Topology, store: BaseStore) -> LongTermMemory:
+    ref = getattr(topo, "memory", None)
+    if ref is None:
+        return LongTermMemory(store)
+    try:
+        return registry.ProviderFactory.create_from_ref("memory", ref, store)
+    except (LookupError, KeyError):
+        if ref.provider == "default":
+            return LongTermMemory(store, ref.settings)
+        raise
+
+
 def build_devtwin(settings: Settings, topo: Topology, profile: DevTwinProfile) -> DevTwinContext:
     def make(kind, ref):
         cls = registry.resolve(kind, ref.provider)
@@ -190,9 +205,11 @@ async def open_services(settings: Settings, topo: Topology) -> AsyncIterator[Ser
         ledger: Ledger = MemoryLedger()
         _attach_ledger_to_channels(devtwins, ledger)
         locks = make_locks(topo, pool=None)
+        store = InMemoryStore(index=index)
+        memory = make_memory(topo, store)
         yield Services(
-            settings, topo, llm, embedder, sanitizer, InMemoryStore(index=index), InMemorySaver(),
-            ledger, bridge, devtwins, None, locks, telemetry,
+            settings, topo, llm, embedder, sanitizer, store, InMemorySaver(),
+            ledger, bridge, devtwins, None, locks, telemetry, memory,
         )
         return
 
@@ -217,7 +234,8 @@ async def open_services(settings: Settings, topo: Topology) -> AsyncIterator[Ser
         await ledger.setup()
         _attach_ledger_to_channels(devtwins, ledger)
         locks = make_locks(topo, pool=pool)
+        memory = make_memory(topo, store)
         yield Services(
             settings, topo, llm, embedder, sanitizer, store, saver,
-            ledger, bridge, devtwins, pool, locks, telemetry,
+            ledger, bridge, devtwins, pool, locks, telemetry, memory,
         )

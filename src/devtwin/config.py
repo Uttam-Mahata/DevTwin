@@ -47,6 +47,8 @@ class RetrievalPolicy(BaseModel):
     semantic_min_score: float = 0.78
     episodic_k: int = 3
     episodic_min_score: float = 0.75
+    task_k: int = 5
+    recent_tasks_k: int = 5
     stm_token_limit: int = 6_000
     stm_keep_last: int = 8
 
@@ -107,6 +109,7 @@ class Topology(BaseModel):
     sanitizer: PluginRef = Field(default_factory=lambda: PluginRef(provider="delimiter"))
     locks: PluginRef = Field(default_factory=lambda: PluginRef(provider="auto"))
     telemetry: PluginRef = Field(default_factory=lambda: PluginRef(provider="audit"))
+    memory: PluginRef = Field(default_factory=lambda: PluginRef(provider="default"))
 
     def devtwin(self, devtwin_id: str) -> DevTwinProfile:
         for t in self.devtwins:

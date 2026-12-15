@@ -71,6 +71,9 @@ postgres = "devtwin.runtime.locks:PostgresLockProvider"
 audit = "devtwin.runtime.telemetry:AuditTelemetryProvider"
 otel = "devtwin.runtime.telemetry:OtelTelemetryProvider"
 
+[project.entry-points."devtwin.memory"]
+default = "devtwin.memory.longterm:LongTermMemory"
+
 [dependency-groups]
 dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.7"]
 

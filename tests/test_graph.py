@@ -158,6 +158,9 @@ async def test_conflict_after_approval_keeps_checkout_and_only_notifies_owner(ha
     assert all(m["target"] == "local/self" for m in ch.sent)
     assert any("conflict" in m["text"] for m in ch.sent)
     assert not any(r["kind"] == "draft_pr" for r in outbox(tmp))
+    alice = svc.devtwin("alice")
+    conflict_tasks = await svc.memory.list_recent_tasks(alice.profile, alice.team, limit=5)
+    assert any(t["thread_id"] == ev.thread_id and t["outcome"] == "merge_conflict" for t in conflict_tasks)
 
 
 async def test_anthropic_llm_native_output_config_caching_and_fallback():
@@ -433,3 +436,104 @@ async def test_malformed_proposed_actions_handled_defensively_and_records_spend(
     assert v["proposed_actions"][0]["kind"] == "create_pr"
     assert v["risk_level"] == "high"
     assert spend_calls == [("alice", MATE, 0.35)]
+
+
+async def test_cross_task_memory_learned_facts_rejection_and_tasks_command(harness):
+    from pathlib import Path
+
+    from devtwin.execution.worker_bridge import WorkerResult
+
+    svc, graph, sup, tmp = harness
+    ch = local(svc)
+    alice = svc.devtwin("alice")
+
+    # 1. Engineering task with learned_facts -> approved -> TaskRecord + semantic fact persisted
+    class FactBridge:
+        async def run(self, req, *, token_file="", correlation=None, on_session=None):
+            Path(req.cwd, "app.py").write_text("def add(a, b):\n    return a + b\n")
+            return WorkerResult(
+                subtype="success",
+                is_error=False,
+                session_id="sess-facts",
+                result="done",
+                total_cost_usd=0.10,
+                num_turns=2,
+                denials=[],
+                structured_output={
+                    "draft_reply": "Fixed add() in svc.",
+                    "risk_level": "medium",
+                    "commit_message": "fix add sign",
+                    "episode": {"problem": "add subtracts", "root_cause": "minus sign", "resolution": "use +"},
+                    "learned_facts": ["svc.app.add is the core arithmetic helper"],
+                    "proposed_actions": [{"kind": "create_pr", "title": "Fix add", "body": "sign bug"}],
+                },
+            )
+
+    svc.bridge = FactBridge()
+    ev_eng = ch.make_event("There's a bug: add() returns the wrong result", sender=MATE, event_id="eng-1")
+    await sup.handle(ev_eng)
+    await sup.drain()
+    await sup.handle(ch.make_event(f"/approve {ev_eng.thread_id}", sender=OWNER, target="local/self", event_id="app-1"))
+    await sup.drain()
+
+    # Learned fact stored in semantic memory under repo scope "svc"
+    sem_hits = await svc.memory.recall_semantic(alice.profile, "svc.app.add arithmetic helper")
+    assert any("svc.app.add is the core arithmetic helper" in h.text for h in sem_hits)
+
+    # TaskRecord stored for the completed engineering task
+    tasks = await svc.memory.list_recent_tasks(alice.profile, alice.team, limit=10)
+    assert any(t["thread_id"] == ev_eng.thread_id and t["outcome"] == "sent" and t["pr_url"] for t in tasks)
+
+    # 2. Rejected task -> recorded with outcome="rejected" and reason
+    ev_rej = ch.make_event(
+        "bug: refactor add() signature",
+        sender=MATE,
+        target="local/space2",
+        event_id="rej-1",
+    )
+    await sup.handle(ev_rej)
+    await sup.drain()
+    await sup.handle(
+        ch.make_event(f"/reject {ev_rej.thread_id} out of scope", sender=OWNER, target="local/self", event_id="rej-cmd")
+    )
+    await sup.drain()
+
+    tasks = await svc.memory.list_recent_tasks(alice.profile, alice.team, limit=10)
+    rej_rec = next((t for t in tasks if t["thread_id"] == ev_rej.thread_id), None)
+    assert rej_rec is not None
+    assert rej_rec["outcome"] == "rejected"
+    assert "out of scope" in rej_rec["reply_summary"]
+
+    # 3. Brand new thread asking about recent tasks receives task_memories in state & prompt memory_block
+    seen_prompts: list[tuple[str, str]] = []
+    orig_structured = svc.llm.structured
+
+    async def spy_structured(task, system, prompt, schema, *, token_file=""):
+        seen_prompts.append((task, prompt))
+        return await orig_structured(task, system, prompt, schema, token_file=token_file)
+
+    svc.llm.structured = spy_structured
+    ev_q = ch.make_event(
+        "What tasks have you done recently?",
+        sender=MATE,
+        conversation="direct",
+        target="local/dm-new",
+        event_id="ask-tasks",
+    )
+    await sup.handle(ev_q)
+    await sup.drain()
+
+    snap_q = await graph.aget_state({"configurable": {"thread_id": ev_q.thread_id}})
+    joined_mem = "\n".join(snap_q.values.get("task_memories", []))
+    assert ev_eng.thread_id in joined_mem
+    assert ev_rej.thread_id in joined_mem
+    assert "local://svc/pr/devtwin/" in joined_mem
+    quick_prompts = [p for task, p in seen_prompts if task == "quick_reply"]
+    assert quick_prompts and "Completed tasks history:" in quick_prompts[-1]
+    assert ev_eng.thread_id in quick_prompts[-1]
+
+    # 4. /tasks self-DM command formats and notifies owner with recent tasks
+    res = await sup.handle(ch.make_event("/tasks 5", sender=OWNER, target="local/self", event_id="cmd-tasks"))
+    assert res == "tasks"
+    self_msgs = [m["text"] for m in ch.sent if m["target"] == "local/self"]
+    assert any("Recent tasks" in m and ev_eng.thread_id in m and ev_rej.thread_id in m for m in self_msgs)

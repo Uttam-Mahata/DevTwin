@@ -1,11 +1,11 @@
-"""Self-DM command parser: /approve <thread_id> [edited reply], /reject <thread_id> [reason], /remember [--team] [scope:<repo>] <fact>."""
+"""Self-DM command parser: /approve <thread_id> [edited reply], /reject <thread_id> [reason], /remember [--team] [scope:<repo>] <fact>, /tasks [limit]."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 
-_CMD = re.compile(r"^\s*/(approve|reject|remember)\b\s*(.*)$", re.S | re.I)
+_CMD = re.compile(r"^\s*/(approve|reject|remember|tasks)\b\s*(.*)$", re.S | re.I)
 
 
 @dataclass
@@ -15,6 +15,7 @@ class Command:
     text: str = ""
     team: bool = False
     scope: str = "global"
+    limit: int = 10
 
 
 def parse(text: str) -> Command | None:
@@ -22,6 +23,15 @@ def parse(text: str) -> Command | None:
     if not m:
         return None
     name, rest = m.group(1).lower(), m.group(2).strip()
+    if name == "tasks":
+        limit = 10
+        if rest:
+            tok = rest.split()[0]
+            try:
+                limit = int(tok)
+            except ValueError:
+                return None
+        return Command(name, limit=max(1, min(50, limit)))
     if name in ("approve", "reject"):
         tid, _, tail = rest.partition(" ")
         if not tid:

@@ -26,6 +26,7 @@ class DevTwinState(TypedDict):
     # Long-term RAG context (refreshed per turn)
     semantic_memories: NotRequired[list[str]]
     episodic_memories: NotRequired[list[str]]
+    task_memories: NotRequired[list[str]]
     top_semantic_score: NotRequired[float]
 
     # Execution & governance artifacts
@@ -37,6 +38,7 @@ class DevTwinState(TypedDict):
     draft_reply: NotRequired[str | None]
     proposed_actions: NotRequired[list[dict[str, Any]]]
     episode: NotRequired[dict[str, Any] | None]
+    learned_facts: NotRequired[list[str]]
     gate: NotRequired[Literal["bypass", "interrupt"]]
     approval: NotRequired[dict[str, Any] | None]
     cost_usd: NotRequired[float]

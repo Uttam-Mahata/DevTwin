@@ -6,6 +6,8 @@ Namespaces are scoped per devtwin, with an optional team tier shared by every de
   ("team", <team_id>, "semantic", <repo_or_global>)   team-wide facts (shared across devtwins)
   ("devtwin", <devtwin_id>, "episodic")                     distilled {problem, root_cause, resolution, pr_url}
   ("team", <team_id>, "episodic")                     mirrored when the team enables shared_episodic
+  ("devtwin", <devtwin_id>, "tasks")                        completed task records keyed by thread_id
+  ("team", <team_id>, "tasks")                        mirrored when the team enables shared_episodic
 
 Postgres 17 + pgvector 0.8+ features:
 - Pass ``configure_pgvector_session`` as ``AsyncConnectionPool(..., configure=configure_pgvector_session)``
@@ -25,7 +27,7 @@ from typing import Any
 from langgraph.store.base import BaseStore
 
 from devtwin.config import DevTwinProfile, TeamProfile
-from devtwin.domain import Episode
+from devtwin.domain import Episode, TaskRecord
 
 RRF_K = 60
 _LEXICAL_SCORE_CAP = 0.82
@@ -116,8 +118,9 @@ def team_semantic_ns(team_id: str, scope: str = "global") -> tuple[str, ...]:
 
 
 class LongTermMemory:
-    def __init__(self, store: BaseStore):
+    def __init__(self, store: BaseStore, settings: dict[str, Any] | None = None):
         self.store = store
+        self.settings = settings or {}
 
     async def remember(self, devtwin: DevTwinProfile, fact: str, *, scope: str = "global", team: bool = False,
                        source: str = "self_dm") -> str:
@@ -126,6 +129,45 @@ class LongTermMemory:
         await self.store.aput(ns, key, {"text": fact, "source": source, "author": devtwin.id,
                                         "at": datetime.now(UTC).isoformat()})
         return key
+
+    async def remember_facts(
+        self,
+        devtwin: DevTwinProfile,
+        facts: list[str],
+        *,
+        scope: str = "global",
+        source: str = "task",
+    ) -> list[str]:
+        cleaned: list[str] = []
+        seen_in_batch: set[str] = set()
+        for raw in facts:
+            fact = str(raw).strip()
+            if not fact or fact in seen_in_batch:
+                continue
+            seen_in_batch.add(fact)
+            cleaned.append(fact)
+        if not cleaned:
+            return []
+
+        ns = semantic_ns(devtwin, scope)
+        try:
+            existing_items = await self.store.asearch(ns, limit=500)
+        except TypeError:
+            existing_items = []
+        existing = {
+            str(it.value.get("text", "")).strip()
+            for it in existing_items
+            if isinstance(it.value, dict) and it.value.get("text")
+        }
+
+        keys: list[str] = []
+        for fact in cleaned:
+            if fact in existing:
+                continue
+            key = await self.remember(devtwin, fact, scope=scope, team=False, source=source)
+            existing.add(fact)
+            keys.append(key)
+        return keys
 
     async def record_episode(self, devtwin: DevTwinProfile, team: TeamProfile | None, ep: Episode,
                              thread_id: str) -> str:
@@ -139,6 +181,72 @@ class LongTermMemory:
         if team and team.shared_episodic:
             await self.store.aput(("team", team.id, "episodic"), key, value)
         return key
+
+    async def record_task(self, devtwin: DevTwinProfile, team: TeamProfile | None, record: TaskRecord) -> str:
+        key = record.thread_id
+        parts = [
+            f"[{record.completed_at}] Task {record.thread_id} ({record.intent}, outcome={record.outcome})",
+            f"Source: {record.source}:{record.target}" + (f" from {record.sender}" if record.sender else ""),
+        ]
+        if record.repo:
+            parts.append(f"Repo: {record.repo}")
+        if record.request_summary:
+            parts.append(f"Request: {record.request_summary}")
+        if record.problem:
+            parts.append(f"Problem: {record.problem}")
+        if record.root_cause:
+            parts.append(f"Root cause: {record.root_cause}")
+        if record.resolution:
+            parts.append(f"Resolution: {record.resolution}")
+        if record.pr_url:
+            parts.append(f"PR: {record.pr_url}")
+        if record.diff_stat:
+            parts.append(f"Diff: {record.diff_stat}")
+        if record.reply_summary:
+            parts.append(f"Reply: {record.reply_summary}")
+        text = "\n".join(parts)
+        value = {
+            "text": text,
+            **record.model_dump(),
+            "author": devtwin.id,
+            "at": record.completed_at,
+        }
+        await self.store.aput(("devtwin", devtwin.id, "tasks"), key, value)
+        if team and team.shared_episodic:
+            await self.store.aput(("team", team.id, "tasks"), key, value)
+        return key
+
+    async def list_recent_tasks(
+        self, devtwin: DevTwinProfile, team: TeamProfile | None, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        prefixes = [("devtwin", devtwin.id, "tasks")]
+        if team and team.shared_episodic:
+            prefixes.append(("team", team.id, "tasks"))
+
+        by_thread: dict[str, dict[str, Any]] = {}
+        fetch_limit = max(limit * 5, 50)
+        for prefix in prefixes:
+            try:
+                items = await self.store.asearch(prefix, limit=fetch_limit)
+            except TypeError:
+                items = []
+            for item in items:
+                if not isinstance(item.value, dict):
+                    continue
+                val = dict(item.value)
+                tid = str(val.get("thread_id") or item.key)
+                prev = by_thread.get(tid)
+                if prev is None or str(val.get("completed_at", "")) > str(prev.get("completed_at", "")):
+                    by_thread[tid] = val
+
+        ordered = sorted(
+            by_thread.values(),
+            key=lambda v: str(v.get("completed_at") or v.get("at") or ""),
+            reverse=True,
+        )
+        return ordered[:limit]
 
     async def _search(self, prefixes: list[tuple[str, ...]], query: str, k: int, min_score: float) -> list[Recall]:
         if k <= 0:
@@ -216,3 +324,22 @@ class LongTermMemory:
         if team and team.shared_episodic:
             prefixes.append(("team", team.id, "episodic"))
         return await self._search(prefixes, query, r.episodic_k, r.episodic_min_score)
+
+    async def recall_tasks(self, devtwin: DevTwinProfile, team: TeamProfile | None, query: str) -> list[Recall]:
+        r = devtwin.retrieval
+        prefixes = [("devtwin", devtwin.id, "tasks")]
+        if team and team.shared_episodic:
+            prefixes.append(("team", team.id, "tasks"))
+        matched = await self._search(prefixes, query, r.task_k, 0.0)
+        recent = await self.list_recent_tasks(devtwin, team, limit=r.recent_tasks_k)
+
+        merged: list[Recall] = list(matched)
+        seen_texts = {m.text for m in merged}
+        default_ns = ("devtwin", devtwin.id, "tasks")
+        for rec in recent:
+            text = str(rec.get("text") or "")
+            if not text or text in seen_texts:
+                continue
+            seen_texts.add(text)
+            merged.append(Recall(text, 0.0, default_ns))
+        return merged

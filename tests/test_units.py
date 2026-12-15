@@ -57,6 +57,11 @@ def test_commands():
     assert commands.parse("/reject `alice.x`").thread_id == "alice.x"
     r = commands.parse("/remember --team scope:billing Billing API is owned by Alice")
     assert r.team and r.scope == "billing" and r.text == "Billing API is owned by Alice"
+    assert commands.parse("/tasks").limit == 10
+    assert commands.parse("/tasks 5").limit == 5
+    assert commands.parse("/tasks 0").limit == 1
+    assert commands.parse("/tasks 999").limit == 50
+    assert commands.parse("/tasks nope") is None
     assert commands.parse("hello") is None
     assert commands.parse("/approve") is None
 
@@ -276,3 +281,104 @@ async def test_supervisor_enforces_daily_budget_and_recovers_intake(harness):
     assert recovered == 1
     await sup.drain()
     assert await svc.ledger.claim_event() is None
+
+
+def test_provider_factory_resolves_memory_default():
+    from langgraph.store.memory import InMemoryStore
+
+    from devtwin.config import PluginRef
+    from devtwin.memory.longterm import LongTermMemory
+    from devtwin.registry import ProviderFactory
+
+    assert "default" in ProviderFactory.available("memory")
+    assert ProviderFactory.resolve("memory", "default") is LongTermMemory
+    store = InMemoryStore()
+    mem = ProviderFactory.create_from_ref("memory", PluginRef(provider="default", settings={"k": 1}), store)
+    assert isinstance(mem, LongTermMemory)
+    assert mem.store is store
+    assert mem.settings == {"k": 1}
+
+
+async def test_longterm_task_records_recall_and_remember_facts():
+    from langgraph.store.memory import InMemoryStore
+
+    from devtwin.config import TeamProfile
+    from devtwin.domain import TaskRecord
+    from devtwin.embeddings.hashing import HashingEmbedder
+    from devtwin.memory.longterm import LongTermMemory
+
+    embedder = HashingEmbedder({"dims": 64})
+    store = InMemoryStore(index={"dims": embedder.dims, "embed": embedder.embed, "fields": ["text"]})
+    mem = LongTermMemory(store)
+    alice = DevTwinProfile(id="alice", owner_email="alice@example.com", team="platform")
+    bob = DevTwinProfile(id="bob", owner_email="bob@example.com", team="platform")
+    team = TeamProfile(id="platform", shared_episodic=True)
+
+    # remember_facts deduplicates within batch and against existing store items
+    k1 = await mem.remember_facts(alice, ["  ", "Repo svc uses pytest", "Repo svc uses pytest"], scope="svc")
+    assert len(k1) == 1
+    k2 = await mem.remember_facts(alice, ["Repo svc uses pytest", "PRs target origin/main"], scope="svc")
+    assert len(k2) == 1
+
+    # record_task updates by thread_id without duplicates and sorts newest-first
+    await mem.record_task(
+        alice,
+        team,
+        TaskRecord(
+            thread_id="alice.t1",
+            devtwin_id="alice",
+            intent="deep_engineering",
+            source="local",
+            target="local/space",
+            repo="svc",
+            request_summary="Fix add() sign bug",
+            outcome="sent",
+            pr_url="local://svc/pr/1",
+            completed_at="2026-01-01T10:00:00+00:00",
+        ),
+    )
+    await mem.record_task(
+        alice,
+        team,
+        TaskRecord(
+            thread_id="alice.t2",
+            devtwin_id="alice",
+            intent="quick_reply",
+            source="local",
+            target="local/dm",
+            request_summary="When is deploy freeze?",
+            outcome="sent",
+            reply_summary="Friday at noon",
+            completed_at="2026-01-02T10:00:00+00:00",
+        ),
+    )
+    # Updating alice.t1 in place keeps 2 distinct threads
+    await mem.record_task(
+        alice,
+        team,
+        TaskRecord(
+            thread_id="alice.t1",
+            devtwin_id="alice",
+            intent="deep_engineering",
+            source="local",
+            target="local/space",
+            repo="svc",
+            request_summary="Fix add() sign bug (follow-up)",
+            outcome="sent",
+            pr_url="local://svc/pr/1",
+            completed_at="2026-01-03T10:00:00+00:00",
+        ),
+    )
+
+    recent = await mem.list_recent_tasks(alice, team, limit=10)
+    assert [r["thread_id"] for r in recent] == ["alice.t1", "alice.t2"]
+    assert "follow-up" in recent[0]["request_summary"]
+
+    # Teammate bob sees shared team tasks too
+    bob_recent = await mem.list_recent_tasks(bob, team, limit=10)
+    assert [r["thread_id"] for r in bob_recent] == ["alice.t1", "alice.t2"]
+
+    # Broad inventory query still returns recent tasks even with low lexical/vector overlap
+    recalled = await mem.recall_tasks(alice, team, "summarize everything you have done recently")
+    joined = "\n".join(r.text for r in recalled)
+    assert "alice.t1" in joined and "alice.t2" in joined and "local://svc/pr/1" in joined
