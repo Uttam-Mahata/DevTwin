@@ -48,11 +48,15 @@ local = "devtwin.providers.local:LocalCodeHost"
 claude_worker = "devtwin.llm.claude_worker:ClaudeWorkerLLM"
 anthropic = "devtwin.llm.anthropic_api:AnthropicLLM"
 heuristic = "devtwin.llm.heuristic:HeuristicLLM"
+cloudflare_workers_ai = "devtwin.llm.cloudflare:CloudflareWorkersAILLM"
+cloudflare_ai_gateway = "devtwin.llm.cloudflare:CloudflareAIGatewayLLM"
 
 [project.entry-points."devtwin.embedders"]
 hashing = "devtwin.embeddings.hashing:HashingEmbedder"
 openai = "devtwin.embeddings.openai:OpenAIEmbedder"
 bedrock = "devtwin.embeddings.bedrock:BedrockEmbedder"
+cloudflare_workers_ai = "devtwin.embeddings.cloudflare:CloudflareWorkersAIEmbedder"
+cloudflare_ai_gateway = "devtwin.embeddings.cloudflare:CloudflareAIGatewayEmbedder"
 
 [project.entry-points."devtwin.sanitizers"]
 delimiter = "devtwin.security.sanitize:DelimiterSanitizer"

@@ -6,16 +6,53 @@ teams:
     shared_episodic: true          # resolutions learned by one devtwin help the whole team
 
 llm:
-  provider: claude_worker           # claude_worker | anthropic | heuristic | <your plugin>
+  provider: claude_worker           # claude_worker | anthropic | cloudflare_workers_ai | cloudflare_ai_gateway | heuristic | <your plugin>
   settings:
     model: sonnet                   # default for triage / summaries
     models: { triage: haiku, summarize: haiku }
     engineer_model: sonnet          # deep_engineering worker
     max_budget_usd: 0.25
+  # Example: Cloudflare Workers AI (direct or via AI Gateway)
+  # provider: cloudflare_workers_ai
+  # settings:
+  #   account_id: ${CLOUDFLARE_ACCOUNT_ID}
+  #   api_token_file: /var/secrets/cloudflare.api_token    # or CLOUDFLARE_API_TOKEN env var
+  #   # gateway_id: ${CLOUDFLARE_AI_GATEWAY_ID}            # optional: route Workers AI through AI Gateway
+  #   # gateway_token_file: /var/secrets/cf_aig.token      # or CF_AIG_TOKEN env var
+  #   model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+  #   models: { triage: "@cf/meta/llama-3.1-8b-instruct-fast" }
+  #
+  # Example: Cloudflare AI Gateway unified /compat endpoint (supports BYOK stored keys)
+  # provider: cloudflare_ai_gateway
+  # settings:
+  #   account_id: ${CLOUDFLARE_ACCOUNT_ID}
+  #   gateway_id: ${CLOUDFLARE_AI_GATEWAY_ID}
+  #   gateway_token_file: /var/secrets/cf_aig.token        # or CF_AIG_TOKEN env var
+  #   # api_token_file: /var/secrets/upstream.api_key      # omit when using AI Gateway BYOK stored keys
+  #   model: "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+  #   models: { triage: "openai/gpt-4o-mini", summarize: "anthropic/claude-sonnet-4-6" }
+  #   cache_ttl: 300
+  #   metadata: { env: prod }
 
 embedder:
-  provider: hashing                 # hashing (offline) | openai (1536d) | bedrock (titan v2) | <plugin>
+  provider: hashing                 # hashing (offline) | openai (1536d) | bedrock (titan v2) | cloudflare_workers_ai (1024d) | cloudflare_ai_gateway (1024d) | <plugin>
   settings: { dims: 1536 }
+  # Example: Cloudflare Workers AI embeddings
+  # provider: cloudflare_workers_ai
+  # settings:
+  #   account_id: ${CLOUDFLARE_ACCOUNT_ID}
+  #   api_token_file: /var/secrets/cloudflare.api_token
+  #   model: "@cf/baai/bge-m3"
+  #   dims: 1024
+  #
+  # Example: Cloudflare AI Gateway embeddings
+  # provider: cloudflare_ai_gateway
+  # settings:
+  #   account_id: ${CLOUDFLARE_ACCOUNT_ID}
+  #   gateway_id: ${CLOUDFLARE_AI_GATEWAY_ID}
+  #   gateway_token_file: /var/secrets/cf_aig.token
+  #   model: "workers-ai/@cf/baai/bge-m3"
+  #   dims: 1024
 
 sanitizer:
   provider: delimiter               # delimiter | modelarmor

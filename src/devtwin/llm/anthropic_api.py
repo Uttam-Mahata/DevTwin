@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from devtwin.llm.base import LLM
@@ -40,6 +41,55 @@ def _normalize_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _cloudflare_gateway_kwargs(options: dict[str, Any]) -> dict[str, Any]:
+    """Return AsyncAnthropic kwargs for Cloudflare AI Gateway routing, or {} if not configured."""
+    gw = options.get("cloudflare_gateway")
+    if isinstance(gw, dict):
+        cfg = gw
+    elif options.get("account_id") and options.get("gateway_id"):
+        cfg = options
+    else:
+        return {}
+
+    account_id = str(cfg.get("account_id") or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
+    gateway_id = str(cfg.get("gateway_id") or os.environ.get("CLOUDFLARE_AI_GATEWAY_ID", "")).strip()
+    if not account_id or not gateway_id:
+        raise ValueError("Cloudflare AI Gateway routing requires both account_id and gateway_id")
+
+    from devtwin.llm.cloudflare import build_aig_headers, read_token
+
+    gw_token = read_token(
+        cfg,
+        file_key="gateway_token_file",
+        value_key="gateway_token",
+        env_vars=("CF_AIG_TOKEN", "CLOUDFLARE_AI_GATEWAY_TOKEN"),
+    )
+    headers = build_aig_headers(cfg, gateway_token=gw_token)
+    kwargs: dict[str, Any] = {
+        "base_url": f"https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/anthropic",
+    }
+    if headers:
+        kwargs["default_headers"] = headers
+
+    api_key = read_token(
+        cfg,
+        file_key="api_key_file",
+        value_key="api_key",
+        env_vars=(),
+    ) or read_token(
+        options,
+        file_key="api_key_file",
+        value_key="api_key",
+        env_vars=("ANTHROPIC_API_KEY",),
+    )
+    if api_key:
+        kwargs["api_key"] = api_key
+    elif gw_token:
+        # Stored BYOK key in Cloudflare AI Gateway dashboard; AsyncAnthropic requires a non-empty api_key.
+        kwargs["api_key"] = "cf-aig-byok"
+    return kwargs
+
+
 class AnthropicLLM(LLM):
     def __init__(self, settings, options, *, client: Any = None):
         super().__init__(settings, options)
@@ -48,7 +98,8 @@ class AnthropicLLM(LLM):
         else:
             import anthropic  # optional dependency
 
-            self.client = anthropic.AsyncAnthropic()
+            gw_kwargs = _cloudflare_gateway_kwargs(options)
+            self.client = anthropic.AsyncAnthropic(**gw_kwargs) if gw_kwargs else anthropic.AsyncAnthropic()
         self.model = options.get("model", DEFAULT_MODEL)
         default_tasks = {} if "model" in options else DEFAULT_TASK_MODELS
         self.task_models: dict[str, str] = {**default_tasks, **(options.get("models") or {})}
