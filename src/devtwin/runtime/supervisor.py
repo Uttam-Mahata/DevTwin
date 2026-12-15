@@ -185,9 +185,11 @@ class Supervisor:
                     outcome = t.get("outcome", "")
                     repo = t.get("repo") or ""
                     pr_url = t.get("pr_url") or ""
-                    summary = (
+                    raw_summary = str(
                         t.get("problem") or t.get("request_summary") or t.get("reply_summary") or ""
-                    ).splitlines()[0][:120]
+                    )
+                    summary_lines = raw_summary.splitlines()
+                    summary = summary_lines[0][:120] if summary_lines else ""
                     head = f"• `{tid}` [{outcome}/{intent}]"
                     if repo:
                         head += f" ({repo})"

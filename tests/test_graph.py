@@ -532,8 +532,28 @@ async def test_cross_task_memory_learned_facts_rejection_and_tasks_command(harne
     assert quick_prompts and "Completed tasks history:" in quick_prompts[-1]
     assert ev_eng.thread_id in quick_prompts[-1]
 
-    # 4. /tasks self-DM command formats and notifies owner with recent tasks
+    # 4. /tasks self-DM command formats and notifies owner with recent tasks (including empty summary fields)
+    from devtwin.domain import TaskRecord
+
+    await svc.memory.record_task(
+        alice.profile,
+        alice.team,
+        TaskRecord(
+            thread_id="alice.empty_summary",
+            devtwin_id="alice",
+            intent="quick_reply",
+            source="local",
+            target="local/dm",
+            outcome="sent",
+        ),
+    )
     res = await sup.handle(ch.make_event("/tasks 5", sender=OWNER, target="local/self", event_id="cmd-tasks"))
     assert res == "tasks"
     self_msgs = [m["text"] for m in ch.sent if m["target"] == "local/self"]
-    assert any("Recent tasks" in m and ev_eng.thread_id in m and ev_rej.thread_id in m for m in self_msgs)
+    assert any(
+        "Recent tasks" in m
+        and ev_eng.thread_id in m
+        and ev_rej.thread_id in m
+        and "alice.empty_summary" in m
+        for m in self_msgs
+    )
