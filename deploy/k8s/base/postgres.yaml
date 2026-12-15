@@ -23,7 +23,7 @@ spec:
       securityContext: { fsGroup: 999 }
       containers:
         - name: postgres
-          image: pgvector/pgvector:pg16
+          image: pgvector/pgvector:pg17
           env:
             - { name: POSTGRES_DB, value: devtwin }
             - { name: POSTGRES_USER, value: devtwin }
@@ -70,7 +70,7 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: pgdump
-              image: pgvector/pgvector:pg16
+              image: pgvector/pgvector:pg17
               env:
                 - name: PGPASSWORD
                   valueFrom: { secretKeyRef: { name: devtwin-postgres, key: password } }

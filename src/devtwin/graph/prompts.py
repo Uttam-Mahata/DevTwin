@@ -15,6 +15,7 @@ TRIAGE_SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["intent", "risk_level", "reason"],
+    "additionalProperties": False,
 }
 
 TRIAGE_SYSTEM = """You triage incoming messages for an engineer's DevTwin.
@@ -25,7 +26,12 @@ Risk: low = read-only answer to a 1:1 DM; medium = public reply or code change; 
 production, security, customer data, money, or irreversible actions.
 """ + SAFETY
 
-SUMMARY_SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {"summary": {"type": "string"}},
+    "required": ["summary"],
+    "additionalProperties": False,
+}
 SUMMARY_SYSTEM = ("Merge the existing summary with the new conversation turns into a compact running summary "
                   "(<= 200 words) preserving decisions, open questions, owners, ids and links.")
 
@@ -33,6 +39,7 @@ QUICK_SCHEMA = {
     "type": "object",
     "properties": {"reply": {"type": "string"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}},
     "required": ["reply", "confidence"],
+    "additionalProperties": False,
 }
 QUICK_SYSTEM = ("Draft a short reply using ONLY the memory context provided. If the context is insufficient, say "
                 "you will check and follow up, and give confidence below 0.5. ") + SAFETY
@@ -42,6 +49,7 @@ EPISODE_SCHEMA = {
     "properties": {"problem": {"type": "string"}, "root_cause": {"type": "string"},
                    "resolution": {"type": "string"}},
     "required": ["problem", "root_cause", "resolution"],
+    "additionalProperties": False,
 }
 
 ENGINEER_SCHEMA = {
@@ -61,11 +69,13 @@ ENGINEER_SCHEMA = {
                     "params": {"type": "object"},
                 },
                 "required": ["kind", "title", "body"],
+                "additionalProperties": False,
             },
         },
         "episode": EPISODE_SCHEMA,
     },
     "required": ["draft_reply", "risk_level", "proposed_actions", "episode"],
+    "additionalProperties": False,
 }
 
 ENGINEER_SYSTEM = """You are the execution engine of {name}'s DevTwin, working in an isolated git

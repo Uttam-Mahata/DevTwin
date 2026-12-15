@@ -13,6 +13,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.types import interrupt
+from pydantic import ValidationError
 
 from devtwin.audit import audit
 from devtwin.domain import ActionKind, Episode, InboundEvent, OutboundMessage, ProposedAction, Risk
@@ -120,13 +121,25 @@ class Nodes:
             "triage", prompts.TRIAGE_SYSTEM.format(name=p.display_name or p.id, email=p.owner_email), prompt,
             prompts.TRIAGE_SCHEMA, token_file=tc.token_file(self.svc.settings))
         intent = out.get("intent", "ignore")
-        if intent == "deep_engineering" and not p.repos:
+        risk_level = out.get("risk_level", "medium")
+        channel_repo = getattr(tc.channels[ev.provider], "repo_name", None)
+        requested_repo = out.get("repo") or ""
+        if channel_repo:
+            repo = channel_repo
+        elif requested_repo and p.repo(requested_repo):
+            repo = requested_repo
+        elif len(p.repos) == 1:
+            repo = p.repos[0].name
+        else:
+            repo = None
+        if intent == "deep_engineering" and not repo:
             intent = "quick_reply"
-        repo = out.get("repo") if p.repo(out.get("repo") or "") else (p.repos[0].name if p.repos else None)
-        repo = getattr(tc.channels[ev.provider], "repo_name", None) or repo
-        audit("graph.triage", intent=intent, risk=out.get("risk_level"), reason=out.get("reason"),
-              **self._corr(state))
-        return {"intent": intent, "risk_level": out.get("risk_level", "medium"), "repo": repo,
+            risk_level = Risk.max(risk_level, Risk.MEDIUM).value
+            audit("graph.triage.ambiguous_repo", requested_repo=requested_repo or None,
+                  known_repos=[r.name for r in p.repos], **self._corr(state))
+        audit("graph.triage", intent=intent, risk=risk_level, reason=out.get("reason"),
+              repo=repo, **self._corr(state))
+        return {"intent": intent, "risk_level": risk_level, "repo": repo,
                 "outcome": "ignored" if intent == "ignore" else ""}
 
     def route_intent(self, state: DevTwinState) -> str:
@@ -186,12 +199,31 @@ class Nodes:
         sid = res.session_id or (pending[-1] if pending else None)
         if sid:
             await self.svc.store.aput(sessions_ns, state["thread_id"], {"session_id": sid})
+        if res.total_cost_usd and hasattr(self.svc.ledger, "record_spend"):
+            try:
+                await self.svc.ledger.record_spend(p.id, state.get("sender_email", ""), float(res.total_cost_usd))
+            except Exception as exc:
+                audit("graph.spend_record_failed", error=str(exc), cost_usd=res.total_cost_usd,
+                      **self._corr(state))
 
         out = res.structured_output if isinstance(res.structured_output, dict) else {}
         committed = await tc.worktrees.commit_all(
             wt, out.get("commit_message") or f"devtwin: {state['thread_id']}", p.display_name or p.id, p.owner_email)
         stat = await tc.worktrees.diff_stat(wt, repo.base_ref)
-        actions = [ProposedAction.model_validate(a).model_dump(mode="json") for a in out.get("proposed_actions", [])]
+        raw_actions = out.get("proposed_actions")
+        actions: list[dict[str, Any]] = []
+        invalid_actions = 0
+        if isinstance(raw_actions, list):
+            for item in raw_actions:
+                try:
+                    actions.append(ProposedAction.model_validate(item).model_dump(mode="json"))
+                except ValidationError as exc:
+                    invalid_actions += 1
+                    audit("graph.invalid_proposed_action", error=str(exc), raw_action=item, **self._corr(state))
+        elif raw_actions is not None:
+            invalid_actions += 1
+            audit("graph.invalid_proposed_action", error="proposed_actions is not a list",
+                  raw_action=raw_actions, **self._corr(state))
         if state["conversation"] == "work_item":
             # The reply is already posted as a comment on this work item; a comment-only update would duplicate it.
             actions = [a for a in actions if not (
@@ -204,7 +236,7 @@ class Nodes:
             if a["kind"] == ActionKind.CREATE_PR:
                 a.setdefault("params", {})["repo"] = repo.name
         risk = Risk.max(state.get("risk_level"), out.get("risk_level", "medium"))
-        if res.is_error:
+        if res.is_error or invalid_actions:
             risk = Risk.HIGH
         draft = out.get("draft_reply") or (
             f"(worker ended with {res.subtype}; no draft produced)" if res.is_error else res.result)
@@ -219,7 +251,8 @@ class Nodes:
         d = decide(p, intent=state.get("intent", ""), risk=state.get("risk_level", "high"),
                    conversation=state["conversation"], sender=state["sender_email"],
                    target=state["target_space_or_repo"], actions=state.get("proposed_actions", []),
-                   top_score=state.get("top_semantic_score", 0.0), flagged=flagged)
+                   top_score=state.get("top_semantic_score", 0.0), flagged=flagged,
+                   embedder_provider=self.svc.topology.embedder.provider)
         audit("graph.gate", gate=d.gate, reason=d.reason, risk=state.get("risk_level"), **self._corr(state))
         upd: dict[str, Any] = {"gate": d.gate}
         if d.gate == "bypass":

@@ -26,7 +26,7 @@ class GateDecision:
 
 
 def decide(profile: DevTwinProfile, *, intent: str, risk: str, conversation: str, sender: str, target: str,
-           actions: list[dict], top_score: float, flagged: bool) -> GateDecision:
+           actions: list[dict], top_score: float, flagged: bool, embedder_provider: str = "") -> GateDecision:
     g = profile.governance
     r = Risk(risk)
     kinds = {ActionKind(a["kind"]) for a in actions}
@@ -49,7 +49,9 @@ def decide(profile: DevTwinProfile, *, intent: str, risk: str, conversation: str
         return GateDecision("interrupt", "only low-risk quick replies may be autonomous")
     if trusted_dm:
         return GateDecision("bypass", "phase >= 2: low-risk DM reply")
-    if g.rollout_phase >= 3 and conv == ConversationKind.GROUP and target in g.autonomous_spaces \
-            and top_score >= g.autonomy_min_score:
-        return GateDecision("bypass", "phase 3: whitelisted space, high-confidence RAG", g.auto_footer)
+    if g.rollout_phase >= 3 and conv == ConversationKind.GROUP and target in g.autonomous_spaces:
+        if embedder_provider == "hashing":
+            return GateDecision("interrupt", "phase 3 requires a semantic embedder")
+        if top_score >= g.autonomy_min_score:
+            return GateDecision("bypass", "phase 3: whitelisted space, high-confidence RAG", g.auto_footer)
     return GateDecision("interrupt", "reply requires approval")
