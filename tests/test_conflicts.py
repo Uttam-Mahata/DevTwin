@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from devtwin.config import RepoSpec
-from devtwin.execution.conflicts import MergeConflict
+from devtwin.execution.conflicts import MergeConflict, publication_lock
+from devtwin.execution.conflicts import _locks as conflict_locks
 from devtwin.providers.azdo import AzureDevOpsCodeHost
 from devtwin.providers.base import CommandError
 from devtwin.providers.local import LocalCodeHost
@@ -93,3 +94,23 @@ async def test_peer_filter_and_pagination():
     assert await host._active_peers(repo, "main", "devtwin/current") == ["devtwin/peer"]
     args = host.az.call_args.args
     assert args[args.index("--skip") + 1] == "100"
+
+
+async def test_publication_lock_serializes_and_evicts():
+    url = "https://example.org/org/repo/"
+    key = ("https://example.org/org/repo", "main")
+    order: list[str] = []
+
+    async def worker(tag: str) -> None:
+        async with publication_lock(url, "main"):
+            assert key in conflict_locks
+            order.append(f"enter-{tag}")
+            await asyncio.sleep(0.01)
+            order.append(f"exit-{tag}")
+
+    await asyncio.gather(worker("a"), worker("b"))
+    assert order in (
+        ["enter-a", "exit-a", "enter-b", "exit-b"],
+        ["enter-b", "exit-b", "enter-a", "exit-a"],
+    )
+    assert key not in conflict_locks

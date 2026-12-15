@@ -3,6 +3,7 @@
 Layout (per devtwin, so devtwins never share a checkout or credentials):
   <workspace>/devtwins/<devtwin_id>/bare/<repo>.git
   <workspace>/devtwins/<devtwin_id>/worktrees/<thread_local_id>
+  <workspace>/devtwins/<devtwin_id>/sandbox-claude/<thread_local_id>
 
 Deviation from the design doc: the cache is ``git clone --bare`` with an explicit
 ``+refs/heads/*:refs/remotes/origin/*`` refspec rather than ``--mirror``. A mirror's ``fetch --prune``
@@ -13,15 +14,23 @@ refspec pushes. With this layout ``origin/main`` exists exactly as the doc's pro
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shutil
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 
+from devtwin.audit import audit
 from devtwin.config import RepoSpec
 from devtwin.domain import split_thread_key
 from devtwin.providers.base import CommandError, run_cmd
 
 _locks: dict[str, asyncio.Lock] = {}
+_lock_refs: dict[str, int] = {}
+
+# Guardrail against staging huge or vendored untracked build artifacts if .gitignore is incomplete.
+MAX_UNTRACKED_FILE_BYTES = 5 * 1024 * 1024
+BLOCKED_UNTRACKED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".tox"})
 
 # Names the Claude Code sandbox masks with empty files when they don't exist (observed on k3s e2e).
 SANDBOX_PLACEHOLDERS = frozenset({
@@ -31,11 +40,33 @@ SANDBOX_PLACEHOLDERS = frozenset({
 })
 
 
+@contextlib.asynccontextmanager
+async def _bare_lock(key: str) -> AsyncIterator[None]:
+    """Per-repo async lock that evicts its registry entry once no coroutines hold or await it."""
+    lock = _locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _locks[key] = lock
+    _lock_refs[key] = _lock_refs.get(key, 0) + 1
+    try:
+        async with lock:
+            yield
+    finally:
+        remaining = _lock_refs.get(key, 1) - 1
+        if remaining <= 0:
+            _lock_refs.pop(key, None)
+            if not lock.locked() and _locks.get(key) is lock:
+                _locks.pop(key, None)
+        else:
+            _lock_refs[key] = remaining
+
+
 class WorktreeManager:
     def __init__(self, workspace: Path, devtwin_id: str, git_env: dict[str, str] | None = None):
         self.root = Path(workspace) / "devtwins" / devtwin_id
         self.bare_dir = self.root / "bare"
         self.wt_dir = self.root / "worktrees"
+        self.claude_dir = self.root / "sandbox-claude"
         self.git_env = git_env or {}
 
     def bare(self, repo: RepoSpec) -> Path:
@@ -43,8 +74,7 @@ class WorktreeManager:
 
     async def ensure_bare(self, repo: RepoSpec, env: dict[str, str] | None = None) -> Path:
         path = self.bare(repo)
-        lock = _locks.setdefault(str(path), asyncio.Lock())
-        async with lock:
+        async with _bare_lock(str(path)):
             env = {**self.git_env, **(env or {})}
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,9 +129,39 @@ class WorktreeManager:
                 dropped.append(rel)
         return dropped
 
+    async def _stage_safe(self, wt: Path) -> list[str]:
+        """Stage tracked changes and safe untracked files, skipping oversized or build-dir artifacts."""
+        out = await run_cmd(["git", "-C", str(wt), "ls-files", "--others", "--exclude-standard", "-z"])
+        allowed: list[str] = []
+        skipped: list[str] = []
+        for rel in filter(None, out.split("\0")):
+            parts = Path(rel).parts
+            p = wt / rel
+            blocked_dir = next((part for part in parts[:-1] if part in BLOCKED_UNTRACKED_DIRS), None)
+            if blocked_dir:
+                skipped.append(rel)
+                audit("worktree.artifact_skipped", path=rel, reason=f"blocked_dir:{blocked_dir}")
+                continue
+            if p.is_file():
+                size = p.stat().st_size
+                if size > MAX_UNTRACKED_FILE_BYTES:
+                    skipped.append(rel)
+                    audit("worktree.artifact_skipped", path=rel, reason="file_too_large", size_bytes=size)
+                    continue
+            allowed.append(rel)
+
+        if not skipped:
+            await run_cmd(["git", "-C", str(wt), "add", "-A"])
+            return []
+
+        await run_cmd(["git", "-C", str(wt), "add", "-u"])
+        if allowed:
+            await run_cmd(["git", "-C", str(wt), "add", "--", *allowed])
+        return skipped
+
     async def commit_all(self, wt: Path, message: str, author_name: str, author_email: str) -> bool:
         await self.drop_sandbox_artifacts(wt)
-        await run_cmd(["git", "-C", str(wt), "add", "-A"])
+        await self._stage_safe(wt)
         try:
             await run_cmd(["git", "-C", str(wt), "diff", "--cached", "--quiet"])
             return False  # nothing staged
@@ -117,6 +177,9 @@ class WorktreeManager:
     async def remove(self, thread_id: str) -> None:
         wt = self.path_for(thread_id)
         if not wt.exists():
+            claude_state = self.claude_dir / wt.name
+            if claude_state.exists():
+                shutil.rmtree(claude_state, ignore_errors=True)
             return
         await self._remove_path(wt)
 
@@ -129,16 +192,27 @@ class WorktreeManager:
                 continue
         if wt.exists():
             shutil.rmtree(wt, ignore_errors=True)
+        claude_state = self.claude_dir / wt.name
+        if claude_state.exists():
+            shutil.rmtree(claude_state, ignore_errors=True)
         for bare in self.bare_dir.glob("*.git"):
             await run_cmd(["git", "-C", str(bare), "worktree", "prune"])
 
-    async def gc(self, max_idle_s: float = 48 * 3600) -> list[str]:
-        removed = []
+    async def gc(self, max_idle_s: float = 48 * 3600, protected_threads: set[str] | None = None) -> list[str]:
+        removed: list[str] = []
         if not self.wt_dir.exists():
             return removed
+        protected: set[str] = set()
+        for tid in protected_threads or ():
+            _, local = split_thread_key(tid)
+            protected.add(local or tid)
+            protected.add(tid)
+
         now = time.time()
         for wt in self.wt_dir.iterdir():
-            if wt.is_dir() and now - wt.stat().st_mtime > max_idle_s:
+            if not wt.is_dir() or wt.name in protected:
+                continue
+            if now - wt.stat().st_mtime > max_idle_s:
                 await self._remove_path(wt)
                 removed.append(wt.name)
         return removed

@@ -38,6 +38,8 @@ class Budgets(BaseModel):
     max_turns: int = 25
     max_budget_usd: float = 2.00
     timeout_ms: int = 300_000
+    daily_budget_usd: float = 20.0
+    max_concurrent_sandboxes: int = 2
 
 
 class RetrievalPolicy(BaseModel):
@@ -103,6 +105,8 @@ class Topology(BaseModel):
     llm: PluginRef = Field(default_factory=lambda: PluginRef(provider="claude_worker"))
     embedder: PluginRef = Field(default_factory=lambda: PluginRef(provider="hashing"))
     sanitizer: PluginRef = Field(default_factory=lambda: PluginRef(provider="delimiter"))
+    locks: PluginRef = Field(default_factory=lambda: PluginRef(provider="auto"))
+    telemetry: PluginRef = Field(default_factory=lambda: PluginRef(provider="audit"))
 
     def devtwin(self, devtwin_id: str) -> DevTwinProfile:
         for t in self.devtwins:
@@ -127,8 +131,7 @@ class Settings(BaseSettings):
     http_port: int = 8080
     azdo_webhook_secret: str = ""       # basic-auth password configured on the service hook
     log_level: str = "INFO"
-    # Engineering worker backend: "subprocess" (in the orchestrator container) or "gvisor_pod"
-    # (one gVisor-isolated Pod per run; see devtwin.execution.sandbox_pod).
+    # Engineering worker backend: "subprocess", "gvisor_pod", or "agent_sandbox".
     worker_backend: str = "subprocess"
     sandbox_image: str = ""
     sandbox_pvc: str = "devtwin-workspace-devtwin-orchestrator-0"
@@ -136,6 +139,8 @@ class Settings(BaseSettings):
     sandbox_node_name: str = ""         # set from the downward API (spec.nodeName) for RWO co-location
     sandbox_cpu: str = "1"
     sandbox_memory: str = "3Gi"
+    sandbox_egress_proxy: str = ""      # optional L7 proxy URL; omits Claude token from sandbox when set
+    sandbox_template: str = "devtwin-gvisor"
 
 
 def _expand(obj: Any) -> Any:
