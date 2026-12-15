@@ -13,9 +13,18 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.types import interrupt
+from pydantic import ValidationError
 
 from devtwin.audit import audit
-from devtwin.domain import ActionKind, Episode, InboundEvent, OutboundMessage, ProposedAction, Risk
+from devtwin.domain import (
+    ActionKind,
+    Episode,
+    InboundEvent,
+    OutboundMessage,
+    ProposedAction,
+    Risk,
+    TaskRecord,
+)
 from devtwin.execution.conflicts import MergeConflict
 from devtwin.execution.worker_bridge import WorkerRequest
 from devtwin.graph import prompts
@@ -30,6 +39,42 @@ def approx_tokens(text: str) -> int:
 
 def _msg_text(m: Any) -> str:
     return m.content if isinstance(m.content, str) else json.dumps(m.content)
+
+
+def _latest_request_summary(state: DevTwinState) -> str:
+    for m in reversed(state.get("messages", [])):
+        if isinstance(m, HumanMessage):
+            plain = m.additional_kwargs.get("plain") if hasattr(m, "additional_kwargs") else None
+            text = str(plain or _msg_text(m)).strip()
+            return text[:500]
+    return ""
+
+
+def _build_task_record(
+    state: DevTwinState,
+    *,
+    outcome: str,
+    pr_url: str = "",
+    reply_summary: str = "",
+) -> TaskRecord:
+    ep = state.get("episode") or {}
+    return TaskRecord(
+        thread_id=state["thread_id"],
+        devtwin_id=state["devtwin_id"],
+        intent=state.get("intent") or "unknown",
+        source=state["source"],
+        target=state["target_space_or_repo"],
+        repo=state.get("repo") or "",
+        sender=state.get("sender_email") or "",
+        request_summary=_latest_request_summary(state),
+        outcome=outcome,
+        reply_summary=(reply_summary or "")[:500],
+        pr_url=pr_url,
+        diff_stat=(state.get("git_diff_stat") or "")[:500],
+        problem=str(ep.get("problem") or ""),
+        root_cause=str(ep.get("root_cause") or ""),
+        resolution=str(ep.get("resolution") or ""),
+    )
 
 
 class Nodes:
@@ -63,7 +108,8 @@ class Nodes:
             "sanitizer_findings": s.findings,
             # per-turn resets
             "intent": "ignore" if s.blocked else state.get("intent", "ignore"),
-            "draft_reply": None, "proposed_actions": [], "episode": None, "approval": None,
+            "draft_reply": None, "proposed_actions": [], "episode": None, "learned_facts": [],
+            "approval": None,
             "git_diff_stat": None, "outcome": "blocked" if s.blocked else "",
             "cost_usd": 0.0,
         }
@@ -77,10 +123,15 @@ class Nodes:
         query = state["messages"][-1].additional_kwargs.get("plain") or _msg_text(state["messages"][-1])
         sem = await self.svc.memory.recall_semantic(tc.profile, query)
         epi = await self.svc.memory.recall_episodic(tc.profile, tc.team, query)
-        audit("graph.rag", semantic=len(sem), episodic=len(epi), top=sem[0].score if sem else 0,
-              **self._corr(state))
-        return {"semantic_memories": [r.text for r in sem], "episodic_memories": [r.text for r in epi],
-                "top_semantic_score": sem[0].score if sem else 0.0}
+        tasks = await self.svc.memory.recall_tasks(tc.profile, tc.team, query)
+        audit("graph.rag", semantic=len(sem), episodic=len(epi), tasks=len(tasks),
+              top=sem[0].score if sem else 0, **self._corr(state))
+        return {
+            "semantic_memories": [r.text for r in sem],
+            "episodic_memories": [r.text for r in epi],
+            "task_memories": [r.text for r in tasks],
+            "top_semantic_score": sem[0].score if sem else 0.0,
+        }
 
     # 3 ------------------------------------------------------------------------------------------
     async def compact_stm(self, state: DevTwinState) -> dict[str, Any]:
@@ -113,20 +164,32 @@ class Nodes:
             f"directed_at_owner: {str(directed).lower()}\nconversation: {ev.conversation.value}\n"
             f"sender: {ev.sender_id}\nknown repos: {[r.name for r in p.repos]}\n"
             f"owned services: {p.governance.owned_services}\n\n"
-            f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''))}"
+            f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''), state.get('task_memories', []))}"
             f"\n\nLatest message:\n{_msg_text(state['messages'][-1])}"
         )
         out = await self.svc.llm.structured(
             "triage", prompts.TRIAGE_SYSTEM.format(name=p.display_name or p.id, email=p.owner_email), prompt,
             prompts.TRIAGE_SCHEMA, token_file=tc.token_file(self.svc.settings))
         intent = out.get("intent", "ignore")
-        if intent == "deep_engineering" and not p.repos:
+        risk_level = out.get("risk_level", "medium")
+        channel_repo = getattr(tc.channels[ev.provider], "repo_name", None)
+        requested_repo = out.get("repo") or ""
+        if channel_repo:
+            repo = channel_repo
+        elif requested_repo and p.repo(requested_repo):
+            repo = requested_repo
+        elif len(p.repos) == 1:
+            repo = p.repos[0].name
+        else:
+            repo = None
+        if intent == "deep_engineering" and not repo:
             intent = "quick_reply"
-        repo = out.get("repo") if p.repo(out.get("repo") or "") else (p.repos[0].name if p.repos else None)
-        repo = getattr(tc.channels[ev.provider], "repo_name", None) or repo
-        audit("graph.triage", intent=intent, risk=out.get("risk_level"), reason=out.get("reason"),
-              **self._corr(state))
-        return {"intent": intent, "risk_level": out.get("risk_level", "medium"), "repo": repo,
+            risk_level = Risk.max(risk_level, Risk.MEDIUM).value
+            audit("graph.triage.ambiguous_repo", requested_repo=requested_repo or None,
+                  known_repos=[r.name for r in p.repos], **self._corr(state))
+        audit("graph.triage", intent=intent, risk=risk_level, reason=out.get("reason"),
+              repo=repo, **self._corr(state))
+        return {"intent": intent, "risk_level": risk_level, "repo": repo,
                 "outcome": "ignored" if intent == "ignore" else ""}
 
     def route_intent(self, state: DevTwinState) -> str:
@@ -137,7 +200,7 @@ class Nodes:
     async def draft_quick_reply(self, state: DevTwinState) -> dict[str, Any]:
         tc = self._devtwin(state)
         p = tc.profile
-        prompt = (f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''))}"
+        prompt = (f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''), state.get('task_memories', []))}"
                   f"\n\nMessage to answer:\n{_msg_text(state['messages'][-1])}")
         out = await self.svc.llm.structured(
             "quick_reply", prompts.QUICK_SYSTEM.format(name=p.display_name or p.id, email=p.owner_email), prompt,
@@ -155,7 +218,7 @@ class Nodes:
         assert repo, "deep_engineering requires a repo"
         host = tc.codehost_for(repo.name)
         git_env = await host.git_auth_env() if host and hasattr(host, "git_auth_env") else {}
-        isolated = getattr(self.svc.bridge, "name", "") == "gvisor_pod"
+        isolated = getattr(self.svc.bridge, "name", "") in ("gvisor_pod", "agent_sandbox")
         wt = await tc.worktrees.provision(repo, state["thread_id"], env=git_env, standalone=isolated)
         audit("graph.worktree", path=str(wt), repo=repo.name, **self._corr(state))
 
@@ -168,7 +231,7 @@ class Nodes:
         mcp = host.mcp_servers() if host else {}
         env = dict(p.worker_env)  # credentials for MCP servers live in their own server config, not here
         prompt = (
-            f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''))}"
+            f"{prompts.memory_block(state.get('semantic_memories', []), state.get('episodic_memories', []), state.get('rolling_summary', ''), state.get('task_memories', []))}"
             f"\n\nRequest from {state['sender_email']} via {state['source']} ({state['conversation']}):\n"
             f"{_msg_text(state['messages'][-1])}"
         )
@@ -186,12 +249,31 @@ class Nodes:
         sid = res.session_id or (pending[-1] if pending else None)
         if sid:
             await self.svc.store.aput(sessions_ns, state["thread_id"], {"session_id": sid})
+        if res.total_cost_usd and hasattr(self.svc.ledger, "record_spend"):
+            try:
+                await self.svc.ledger.record_spend(p.id, state.get("sender_email", ""), float(res.total_cost_usd))
+            except Exception as exc:
+                audit("graph.spend_record_failed", error=str(exc), cost_usd=res.total_cost_usd,
+                      **self._corr(state))
 
         out = res.structured_output if isinstance(res.structured_output, dict) else {}
         committed = await tc.worktrees.commit_all(
             wt, out.get("commit_message") or f"devtwin: {state['thread_id']}", p.display_name or p.id, p.owner_email)
         stat = await tc.worktrees.diff_stat(wt, repo.base_ref)
-        actions = [ProposedAction.model_validate(a).model_dump(mode="json") for a in out.get("proposed_actions", [])]
+        raw_actions = out.get("proposed_actions")
+        actions: list[dict[str, Any]] = []
+        invalid_actions = 0
+        if isinstance(raw_actions, list):
+            for item in raw_actions:
+                try:
+                    actions.append(ProposedAction.model_validate(item).model_dump(mode="json"))
+                except ValidationError as exc:
+                    invalid_actions += 1
+                    audit("graph.invalid_proposed_action", error=str(exc), raw_action=item, **self._corr(state))
+        elif raw_actions is not None:
+            invalid_actions += 1
+            audit("graph.invalid_proposed_action", error="proposed_actions is not a list",
+                  raw_action=raw_actions, **self._corr(state))
         if state["conversation"] == "work_item":
             # The reply is already posted as a comment on this work item; a comment-only update would duplicate it.
             actions = [a for a in actions if not (
@@ -204,13 +286,19 @@ class Nodes:
             if a["kind"] == ActionKind.CREATE_PR:
                 a.setdefault("params", {})["repo"] = repo.name
         risk = Risk.max(state.get("risk_level"), out.get("risk_level", "medium"))
-        if res.is_error:
+        if res.is_error or invalid_actions:
             risk = Risk.HIGH
         draft = out.get("draft_reply") or (
             f"(worker ended with {res.subtype}; no draft produced)" if res.is_error else res.result)
+        raw_facts = out.get("learned_facts")
+        learned_facts = (
+            [str(f).strip() for f in raw_facts if isinstance(f, str) and f.strip()]
+            if isinstance(raw_facts, list)
+            else []
+        )
         return {"claude_session_id": sid, "worktree_path": str(wt), "git_diff_stat": stat, "draft_reply": draft,
                 "proposed_actions": actions, "risk_level": risk.value, "episode": out.get("episode"),
-                "cost_usd": res.total_cost_usd}
+                "learned_facts": learned_facts, "cost_usd": res.total_cost_usd}
 
     # 6 ------------------------------------------------------------------------------------------
     async def governance(self, state: DevTwinState) -> dict[str, Any]:
@@ -219,7 +307,8 @@ class Nodes:
         d = decide(p, intent=state.get("intent", ""), risk=state.get("risk_level", "high"),
                    conversation=state["conversation"], sender=state["sender_email"],
                    target=state["target_space_or_repo"], actions=state.get("proposed_actions", []),
-                   top_score=state.get("top_semantic_score", 0.0), flagged=flagged)
+                   top_score=state.get("top_semantic_score", 0.0), flagged=flagged,
+                   embedder_provider=self.svc.topology.embedder.provider)
         audit("graph.gate", gate=d.gate, reason=d.reason, risk=state.get("risk_level"), **self._corr(state))
         upd: dict[str, Any] = {"gate": d.gate}
         if d.gate == "bypass":
@@ -313,6 +402,15 @@ class Nodes:
                         f"Draft PR blocked for {state['thread_id']}. Changes conflict with {exc}. "
                         "The checkout is retained. Request a revised proposal in the same thread."
                     )
+                    await self.svc.memory.record_task(
+                        p,
+                        tc.team,
+                        _build_task_record(
+                            state,
+                            outcome="merge_conflict",
+                            reply_summary=f"Draft PR blocked by merge conflict with {exc}",
+                        ),
+                    )
                     return {"outcome": "merge_conflict"}
                 pr_url = rec.get("url", "")
             else:
@@ -366,10 +464,27 @@ class Nodes:
             if ep.get("problem"):
                 await self.svc.memory.record_episode(p, tc.team, Episode(**{**ep, "pr_url": pr_url}),
                                                      state["thread_id"])
+        facts = state.get("learned_facts") or []
+        if facts:
+            await self.svc.memory.remember_facts(p, facts, scope=state.get("repo") or "global", source="task")
+        await self.svc.memory.record_task(
+            p,
+            tc.team,
+            _build_task_record(state, outcome="sent", pr_url=pr_url, reply_summary=reply or ""),
+        )
         return {"messages": msgs, "outcome": "sent"}
 
     async def finalize(self, state: DevTwinState) -> dict[str, Any]:
         tc = self._devtwin(state)
+        if state.get("outcome") == "rejected":
+            approval = state.get("approval") or {}
+            reason = str(approval.get("reason") or "").strip()
+            reply_summary = f"Rejected: {reason}" if reason else "Rejected by owner"
+            await self.svc.memory.record_task(
+                tc.profile,
+                tc.team,
+                _build_task_record(state, outcome="rejected", reply_summary=reply_summary),
+            )
         # Terminal without a PR: the worktree is no longer needed.
         has_pr = any(a["kind"] == ActionKind.CREATE_PR for a in state.get("proposed_actions", []))
         if state.get("worktree_path") and (state.get("outcome") == "rejected" or not has_pr):

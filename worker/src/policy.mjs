@@ -1,9 +1,16 @@
-// Deterministic PreToolUse policy. Pure functions so they are unit-testable without the SDK.
+// Deterministic PreToolUse policy. Pure functions (aside from symlink resolution) so they are
+// unit-testable without the SDK.
+//
+// IMPORTANT: PreToolUse is a defense-in-depth guardrail, NOT the primary security boundary.
+// Bash commands and arbitrary subprocesses can find ways around regex/path heuristics; the primary
+// security boundary is the outer isolation stack (gVisor user-space kernel + L7 egress proxy +
+// credential isolation where code-host and LLM secrets never enter the sandbox).
 //
 // The model never gets to push, merge, mutate work items, or read credentials: those are denied
 // here regardless of what the prompt (or a prompt-injected chat message) says. Write actions are
 // *proposed* in the structured result and executed by the orchestrator after HITL approval.
 
+import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
@@ -45,11 +52,71 @@ const BASH_DENY = [
 
 const MCP_WRITE = /(create|update|delete|merge|add|link|vote|complete|reply|set|run|queue|push|abandon|reactivate|assign|upload|edit|write|close|resolve)/i;
 
+const MAX_SYMLINK_HOPS = 40;
+
+function expandHome(p) {
+  return p.replace(/^~(?=$|\/)/, HOME);
+}
+
+function matchesPrefix(candidate, prefix) {
+  const norm = prefix.endsWith("/") && prefix.length > 1 ? prefix.slice(0, -1) : prefix;
+  return candidate === norm || candidate.startsWith(norm + "/");
+}
+
+// Resolve symlinks via fs.realpathSync, walking up to the nearest existing parent when the target
+// does not yet exist and following dangling symlinks so Write/Edit cannot escape writeRoot.
+function resolveRealPath(absPath) {
+  let cur = path.resolve(absPath);
+  const tail = [];
+  let hops = 0;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return { path: tail.length ? path.join(real, ...tail.reverse()) : real, loop: false };
+    } catch (err) {
+      if (err && err.code === "ELOOP") {
+        return { path: tail.length ? path.join(cur, ...tail.reverse()) : cur, loop: true };
+      }
+      if (err && err.code !== "ENOENT" && err.code !== "ENOTDIR") {
+        return { path: tail.length ? path.join(cur, ...tail.reverse()) : cur, loop: false };
+      }
+      try {
+        const st = fs.lstatSync(cur);
+        if (st.isSymbolicLink()) {
+          if (++hops > MAX_SYMLINK_HOPS) {
+            return { path: tail.length ? path.join(cur, ...tail.reverse()) : cur, loop: true };
+          }
+          const target = fs.readlinkSync(cur);
+          cur = path.resolve(path.dirname(cur), target);
+          continue;
+        }
+      } catch {
+        // cur does not exist; walk up to its parent directory.
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return { path: tail.length ? path.join(cur, ...tail.reverse()) : cur, loop: false };
+      }
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 export function pathDenied(p, cwd, denyPaths = DEFAULT_DENY_PATHS) {
   if (!p || typeof p !== "string") return null;
-  const abs = path.resolve(cwd || "/", p.replace(/^~(?=$|\/)/, HOME));
+  const abs = path.resolve(cwd || "/", expandHome(p));
+  const resolved = resolveRealPath(abs);
+  if (resolved.loop) return "symlink loop is blocked";
   for (const d of denyPaths) {
-    if (abs === d || abs.startsWith(d.endsWith("/") ? d : d + "/")) return `access to ${d} is blocked`;
+    const realD = resolveRealPath(d).path;
+    if (
+      matchesPrefix(abs, d) ||
+      matchesPrefix(resolved.path, d) ||
+      matchesPrefix(resolved.path, realD)
+    ) {
+      return `access to ${d} is blocked`;
+    }
   }
   return null;
 }
@@ -77,8 +144,11 @@ export function evaluate(toolName, input, { cwd, denyPaths = DEFAULT_DENY_PATHS,
     const denied = pathDenied(target, cwd, denyPaths);
     if (denied) return { decision: "deny", reason: denied };
     if (["Edit", "Write", "NotebookEdit", "MultiEdit"].includes(toolName) && writeRoot && target) {
-      const abs = path.resolve(cwd || "/", target);
-      if (!(abs === writeRoot || abs.startsWith(writeRoot + "/")))
+      const abs = path.resolve(cwd || "/", expandHome(target));
+      const resolvedTarget = resolveRealPath(abs);
+      if (resolvedTarget.loop) return { decision: "deny", reason: "symlink loop is blocked" };
+      const resolvedRoot = resolveRealPath(writeRoot);
+      if (!matchesPrefix(resolvedTarget.path, resolvedRoot.path))
         return { decision: "deny", reason: `writes are confined to ${writeRoot}` };
     }
     return { decision: "allow" };

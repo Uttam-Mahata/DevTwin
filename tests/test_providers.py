@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from devtwin.config import Settings, DevTwinProfile
+from devtwin.config import DevTwinProfile, Settings
 from devtwin.domain import ConversationKind
 from devtwin.providers.azdo import AzureDevOpsChannel
 from devtwin.providers.base import ProviderContext
@@ -73,3 +73,96 @@ def test_azdo_work_item_event_shape():
     assert e.thread_id == "alice.azdo_wi_7" and e.conversation == ConversationKind.WORK_ITEM
     assert e.target == "p/7" and e.reply_ref == "7" and "challenges" in e.text and "<b>" not in e.text
     assert e.sender_id == "bob@corp.com" and e.raw["url"].endswith("/p/_workitems/edit/7")
+
+
+def test_webhook_verification_fails_closed_by_default(tmp_path):
+    import base64
+
+    from devtwin.providers.azdo import _wiql_quote
+    from devtwin.providers.local import LocalChannel
+
+    # Non-webhook channels fail closed by default
+    local = LocalChannel(ctx("local"), {})
+    assert local.verify_webhook({}, b"{}") is False
+    gchat = GoogleChatChannel(ctx("gchat"), {})
+    assert gchat.verify_webhook({}, b"{}") is False
+
+    # AzDO fails closed when no secret configured
+    azdo = AzureDevOpsChannel(ctx("azdo"), {"organization": "https://dev.azure.com/o", "project": "O'Brien"})
+    auth = "Basic " + base64.b64encode(b"user:s3cr3t").decode()
+    assert azdo.verify_webhook({"Authorization": auth}, b"{}", fallback_secret="") is False
+    # Accepts fallback secret
+    assert azdo.verify_webhook({"Authorization": auth}, b"{}", fallback_secret="s3cr3t") is True
+    assert azdo.verify_webhook({"Authorization": auth}, b"{}", fallback_secret="wrong") is False
+
+    # Per-channel webhook_secret_file overrides fallback
+    sec_file = tmp_path / "azdo_secret"
+    sec_file.write_text("file-secret\n")
+    azdo_file = AzureDevOpsChannel(
+        ctx("azdo"),
+        {"organization": "https://dev.azure.com/o", "project": "p", "webhook_secret_file": str(sec_file)},
+    )
+    file_auth = "Basic " + base64.b64encode(b":file-secret").decode()
+    assert azdo_file.verify_webhook({"authorization": file_auth}, b"{}", fallback_secret="s3cr3t") is True
+    assert azdo_file.verify_webhook({"authorization": auth}, b"{}", fallback_secret="s3cr3t") is False
+
+    # WIQL single quote escaping
+    assert _wiql_quote("O'Brien") == "'O''Brien'"
+
+
+async def test_rest_request_retries_on_429_5xx_and_transport_error(monkeypatch):
+    import httpx
+    import pytest
+
+    from devtwin.providers import rest
+
+    attempts = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"}, request=req)
+        if attempts == 2:
+            raise httpx.ConnectError("transient", request=req)
+        if attempts == 3:
+            return httpx.Response(503, request=req)
+        return httpx.Response(200, json={"ok": True}, request=req)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(rest, "get_client", lambda: client)
+
+    try:
+        data = await rest.request("GET", "https://example.test/api", retries=3, base_delay=0.0)
+        assert data == {"ok": True}
+        assert attempts == 4
+
+        # Exhausting retries raises
+        attempts = 0
+
+        def always_500(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(500, request=req)
+
+        fail_client = httpx.AsyncClient(transport=httpx.MockTransport(always_500))
+        monkeypatch.setattr(rest, "get_client", lambda: fail_client)
+        try:
+            with pytest.raises(httpx.HTTPStatusError):
+                await rest.request("GET", "https://example.test/fail", retries=1, base_delay=0.0)
+        finally:
+            await fail_client.aclose()
+    finally:
+        await client.aclose()
+
+
+async def test_channel_cursor_persistence():
+    from devtwin.runtime.ledger import MemoryLedger
+
+    ch = GoogleChatChannel(ctx("gchat"), {"owner_user_ids": ["users/1"]})
+    # Safe no-op without ledger
+    assert await ch._load_cursor("spaces/A") is None
+    await ch._save_cursor("spaces/A", "2026-01-01T00:00:00Z")
+
+    led = MemoryLedger()
+    ch.attach_ledger(led)
+    await ch._save_cursor("spaces/A", "2026-01-01T00:00:00Z")
+    assert await ch._load_cursor("spaces/A") == "2026-01-01T00:00:00Z"

@@ -15,6 +15,7 @@ TRIAGE_SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["intent", "risk_level", "reason"],
+    "additionalProperties": False,
 }
 
 TRIAGE_SYSTEM = """You triage incoming messages for an engineer's DevTwin.
@@ -25,7 +26,12 @@ Risk: low = read-only answer to a 1:1 DM; medium = public reply or code change; 
 production, security, customer data, money, or irreversible actions.
 """ + SAFETY
 
-SUMMARY_SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {"summary": {"type": "string"}},
+    "required": ["summary"],
+    "additionalProperties": False,
+}
 SUMMARY_SYSTEM = ("Merge the existing summary with the new conversation turns into a compact running summary "
                   "(<= 200 words) preserving decisions, open questions, owners, ids and links.")
 
@@ -33,15 +39,20 @@ QUICK_SCHEMA = {
     "type": "object",
     "properties": {"reply": {"type": "string"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}},
     "required": ["reply", "confidence"],
+    "additionalProperties": False,
 }
-QUICK_SYSTEM = ("Draft a short reply using ONLY the memory context provided. If the context is insufficient, say "
-                "you will check and follow up, and give confidence below 0.5. ") + SAFETY
+QUICK_SYSTEM = (
+    "Draft a short reply using ONLY the memory context provided (including known facts, past resolutions, "
+    "and completed tasks history such as past PRs, repos, outcomes, and resolutions). If the context is "
+    "insufficient, say you will check and follow up, and give confidence below 0.5. "
+) + SAFETY
 
 EPISODE_SCHEMA = {
     "type": "object",
     "properties": {"problem": {"type": "string"}, "root_cause": {"type": "string"},
                    "resolution": {"type": "string"}},
     "required": ["problem", "root_cause", "resolution"],
+    "additionalProperties": False,
 }
 
 ENGINEER_SCHEMA = {
@@ -61,11 +72,18 @@ ENGINEER_SCHEMA = {
                     "params": {"type": "object"},
                 },
                 "required": ["kind", "title", "body"],
+                "additionalProperties": False,
             },
         },
         "episode": EPISODE_SCHEMA,
+        "learned_facts": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "concise durable repository, architecture, or convention facts discovered",
+        },
     },
     "required": ["draft_reply", "risk_level", "proposed_actions", "episode"],
+    "additionalProperties": False,
 }
 
 ENGINEER_SYSTEM = """You are the execution engine of {name}'s DevTwin, working in an isolated git
@@ -78,10 +96,17 @@ the change and how it was verified. Your `draft_reply` is posted back where the 
 work item, as a comment on it), so do not propose an `update_work_item` just to comment. You run in an
 isolated sandbox: install dependencies and run the project's build/tests to verify your change, and say
 exactly what you ran. Raise `risk_level` to high for anything touching auth, data migrations, infra or prod.
+If you discover concise, durable repository or architecture facts useful for future tasks, include them in
+`learned_facts`.
 """ + SAFETY
 
 
-def memory_block(semantic: list[str], episodic: list[str], summary: str) -> str:
+def memory_block(
+    semantic: list[str],
+    episodic: list[str],
+    summary: str,
+    tasks: list[str] | None = None,
+) -> str:
     parts = []
     if summary:
         parts.append(f"Conversation summary so far:\n{summary}")
@@ -89,4 +114,6 @@ def memory_block(semantic: list[str], episodic: list[str], summary: str) -> str:
         parts.append("Known facts:\n" + "\n".join(f"- {s}" for s in semantic))
     if episodic:
         parts.append("Similar past resolutions:\n" + "\n".join(f"- {e}" for e in episodic))
+    if tasks:
+        parts.append("Completed tasks history:\n" + "\n".join(f"- {t}" for t in tasks))
     return "\n\n".join(parts) or "(no stored context)"

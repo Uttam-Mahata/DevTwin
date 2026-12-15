@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import os from "node:os";
-import { evaluate } from "../src/policy.mjs";
+import path from "node:path";
+import { evaluate, pathDenied } from "../src/policy.mjs";
 
 const cwd = "/workspace/worktrees/t1";
 const ctx = { cwd, writeRoot: cwd };
@@ -49,8 +51,11 @@ test("buildOptions wires a PreToolUse hook that denies with SDK-shaped output", 
   const opts = buildOptions({ mode: "engineer", cwd, prompt: "x" }, new AbortController());
   assert.match(opts.systemPrompt.append, /DevTwin task worker/);
   assert.equal(opts.permissionMode, "dontAsk");
-  assert.deepEqual(opts.settingSources, ["user", "project"]);
+  assert.deepEqual(opts.settingSources, ["user"]);
+  assert.ok(!opts.settingSources.includes("project"), "must never load untrusted repo project settings");
   assert.equal(opts.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+  const isolated = buildOptions({ mode: "engineer", cwd, prompt: "x", builtinSandbox: false }, new AbortController());
+  assert.deepEqual(isolated.settingSources, []);
   const hook = opts.hooks.PreToolUse[0].hooks[0];
   const origWrite = process.stdout.write.bind(process.stdout);
   process.stdout.write = () => true; // swallow emitted NDJSON
@@ -64,6 +69,67 @@ test("buildOptions wires a PreToolUse hook that denies with SDK-shaped output", 
   const complete = buildOptions({ mode: "complete", prompt: "x" }, new AbortController());
   assert.deepEqual(complete.tools, []);
   assert.deepEqual(complete.mcpServers, {});
+  assert.deepEqual(complete.settingSources, []);
+  assert.equal(complete.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+});
+
+test("symlink escapes are denied for both existing symlinks and new files under symlinked dirs", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "devtwin-policy-test-"));
+  try {
+    const work = path.join(base, "work");
+    const outside = path.join(base, "outside");
+    const secrets = path.join(base, "secrets");
+    fs.mkdirSync(work);
+    fs.mkdirSync(outside);
+    fs.mkdirSync(secrets);
+
+    const outsideFile = path.join(outside, "target.txt");
+    fs.writeFileSync(outsideFile, "outside");
+    const secretFile = path.join(secrets, "token.txt");
+    fs.writeFileSync(secretFile, "secret");
+    const insideFile = path.join(work, "real.txt");
+    fs.writeFileSync(insideFile, "inside");
+
+    // Symlink to an existing file outside writeRoot
+    fs.symlinkSync(outsideFile, path.join(work, "escape-file"));
+    // Symlink to an existing directory outside writeRoot
+    fs.symlinkSync(outside, path.join(work, "escape-dir"));
+    // Dangling symlink pointing outside writeRoot
+    fs.symlinkSync(path.join(outside, "does-not-exist-yet.txt"), path.join(work, "dangling-escape"));
+    // Symlink to a denied secret directory/file
+    fs.symlinkSync(secretFile, path.join(work, "secret-link"));
+    fs.symlinkSync(secrets, path.join(work, "secret-dir-link"));
+    // Benign symlink pointing inside writeRoot
+    fs.symlinkSync(insideFile, path.join(work, "safe-link"));
+
+    const symCtx = { cwd: work, writeRoot: work, denyPaths: [secrets] };
+
+    // Existing symlink escaping writeRoot
+    assert.equal(evaluate("Write", { file_path: "escape-file" }, symCtx).decision, "deny");
+    assert.equal(evaluate("Edit", { file_path: path.join(work, "escape-file") }, symCtx).decision, "deny");
+
+    // New file under symlinked dir escaping writeRoot
+    assert.equal(evaluate("Write", { file_path: "escape-dir/new.txt" }, symCtx).decision, "deny");
+    assert.equal(evaluate("Write", { file_path: "escape-dir/nested/deep/new.txt" }, symCtx).decision, "deny");
+    assert.equal(evaluate("Edit", { file_path: path.join(work, "escape-dir/new.txt") }, symCtx).decision, "deny");
+
+    // Dangling symlink escaping writeRoot
+    assert.equal(evaluate("Write", { file_path: "dangling-escape" }, symCtx).decision, "deny");
+
+    // Symlink to denied path blocked by pathDenied / Read
+    assert.ok(pathDenied("secret-link", work, [secrets]));
+    assert.ok(pathDenied("secret-dir-link/new-secret.txt", work, [secrets]));
+    assert.equal(evaluate("Read", { file_path: "secret-link" }, symCtx).decision, "deny");
+    assert.equal(evaluate("Read", { file_path: "secret-dir-link/token.txt" }, symCtx).decision, "deny");
+    assert.equal(evaluate("Read", { file_path: "secret-dir-link/future.txt" }, symCtx).decision, "deny");
+
+    // Safe symlink and new nested file inside writeRoot remain allowed
+    assert.equal(evaluate("Write", { file_path: "safe-link" }, symCtx).decision, "allow");
+    assert.equal(evaluate("Read", { file_path: "safe-link" }, symCtx).decision, "allow");
+    assert.equal(evaluate("Write", { file_path: "new-sub/nested/file.txt" }, symCtx).decision, "allow");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("egress gate fails closed while an internal target is reachable, passes once blocked", async () => {

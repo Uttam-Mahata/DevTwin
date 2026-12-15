@@ -180,10 +180,14 @@ class GoogleChatChannel(ChannelProvider):
                 log.warning("subscription renew failed: %s", e)
 
     async def _poll(self, spaces: list[str]) -> AsyncIterator[InboundEvent]:
-        """Polling ingestion: no Pub/Sub / Workspace Events setup needed. Starts from "now" so history
-        is never replayed; the supervisor's ledger de-duplicates anything seen twice."""
+        """Polling ingestion: no Pub/Sub / Workspace Events setup needed. Persists per-space cursors
+        when a ledger is attached; the supervisor's ledger de-duplicates anything seen twice."""
         interval = float(self.settings.get("poll_interval", 5))
-        cursor = {s: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for s in spaces}
+        now_ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        cursor: dict[str, str] = {}
+        for s in spaces:
+            saved = await self._load_cursor(s)
+            cursor[s] = saved or now_ts
         audit("ingest.gchat.polling", devtwin_id=self.devtwin.id, spaces=spaces, interval=interval)
         while True:
             for space in spaces:
@@ -194,12 +198,15 @@ class GoogleChatChannel(ChannelProvider):
                 except CommandError as e:
                     log.warning("poll %s failed: %s", space, e)
                     continue
+                prev = cursor[space]
                 for m in (res or {}).get("messages", []) if isinstance(res, dict) else []:
                     cursor[space] = max(cursor[space], m.get("createTime", cursor[space]))
                     ev = await self.to_event({"type": MESSAGE_CREATED, "attributes": {"id": m.get("name")},
                                               "data": {"message": {"space": {"name": space}, **m}}})
                     if ev:
                         yield ev
+                if cursor[space] != prev:
+                    await self._save_cursor(space, cursor[space])
             await asyncio.sleep(interval)
 
     async def events(self) -> AsyncIterator[InboundEvent]:

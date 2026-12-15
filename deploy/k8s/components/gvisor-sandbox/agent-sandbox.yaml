@@ -1,0 +1,60 @@
+# Optional kubernetes-sigs/agent-sandbox manifests for pre-warmed gVisor worker sandboxes.
+#
+# Requires the agent-sandbox controller and agents.x-k8s.io/v1beta1 CRDs to be installed in the
+# cluster (https://github.com/kubernetes-sigs/agent-sandbox). Not included in the default
+# gvisor-sandbox kustomization so plain k3s clusters without the CRD continue to apply cleanly.
+---
+apiVersion: agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: devtwin-gvisor
+  labels:
+    app: devtwin-sandbox
+    devtwin.io/role: sandbox
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        app: devtwin-sandbox
+        devtwin.io/role: sandbox
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: devtwin:latest
+          imagePullPolicy: IfNotPresent
+          workingDir: /work
+          env:
+            - { name: HOME, value: /home/devtwin }
+            - { name: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, value: "1" }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { cpu: "2", memory: 3Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: work
+          emptyDir: { sizeLimit: 4Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 2Gi }
+---
+apiVersion: agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: devtwin-worker-pool
+spec:
+  replicas: 2
+  sandboxTemplateRef:
+    name: devtwin-gvisor

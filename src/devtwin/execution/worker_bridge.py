@@ -10,9 +10,13 @@ import signal
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from devtwin.audit import audit
+from devtwin.execution.base import WorkerBackend
+
+if TYPE_CHECKING:
+    from devtwin.config import Settings
 
 
 @dataclass
@@ -109,7 +113,7 @@ def read_token(token_file: str) -> str:
     return p.read_text().strip() if p and p.exists() else ""
 
 
-class WorkerBridge:
+class WorkerBridge(WorkerBackend):
     """Subprocess backend: the worker runs inside the orchestrator container."""
 
     name = "subprocess"
@@ -117,6 +121,14 @@ class WorkerBridge:
     def __init__(self, worker_cmd: str, token_file: str = ""):
         self.cmd = shlex.split(worker_cmd)
         self.token_file = token_file
+
+    @classmethod
+    def from_settings(cls, settings: Settings, options: dict[str, Any] | None = None) -> WorkerBridge:
+        opts = options or {}
+        return cls(
+            worker_cmd=opts.get("worker_cmd", settings.worker_cmd),
+            token_file=opts.get("token_file", settings.claude_token_file),
+        )
 
     def _env(self, token_file: str, extra: dict[str, str]) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("DEVTWIN_")}

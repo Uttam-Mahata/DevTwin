@@ -48,15 +48,35 @@ local = "devtwin.providers.local:LocalCodeHost"
 claude_worker = "devtwin.llm.claude_worker:ClaudeWorkerLLM"
 anthropic = "devtwin.llm.anthropic_api:AnthropicLLM"
 heuristic = "devtwin.llm.heuristic:HeuristicLLM"
+cloudflare_workers_ai = "devtwin.llm.cloudflare:CloudflareWorkersAILLM"
+cloudflare_ai_gateway = "devtwin.llm.cloudflare:CloudflareAIGatewayLLM"
 
 [project.entry-points."devtwin.embedders"]
 hashing = "devtwin.embeddings.hashing:HashingEmbedder"
 openai = "devtwin.embeddings.openai:OpenAIEmbedder"
 bedrock = "devtwin.embeddings.bedrock:BedrockEmbedder"
+cloudflare_workers_ai = "devtwin.embeddings.cloudflare:CloudflareWorkersAIEmbedder"
+cloudflare_ai_gateway = "devtwin.embeddings.cloudflare:CloudflareAIGatewayEmbedder"
 
 [project.entry-points."devtwin.sanitizers"]
 delimiter = "devtwin.security.sanitize:DelimiterSanitizer"
 modelarmor = "devtwin.security.sanitize:ModelArmorSanitizer"
+
+[project.entry-points."devtwin.sandboxes"]
+subprocess = "devtwin.execution.worker_bridge:WorkerBridge"
+gvisor_pod = "devtwin.execution.sandbox_pod:SandboxPodBridge"
+agent_sandbox = "devtwin.execution.agent_sandbox:AgentSandboxBridge"
+
+[project.entry-points."devtwin.locks"]
+memory = "devtwin.runtime.locks:MemoryLockProvider"
+postgres = "devtwin.runtime.locks:PostgresLockProvider"
+
+[project.entry-points."devtwin.telemetry"]
+audit = "devtwin.runtime.telemetry:AuditTelemetryProvider"
+otel = "devtwin.runtime.telemetry:OtelTelemetryProvider"
+
+[project.entry-points."devtwin.memory"]
+default = "devtwin.memory.longterm:LongTermMemory"
 
 [dependency-groups]
 dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.7"]
