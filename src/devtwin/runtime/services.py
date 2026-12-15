@@ -24,7 +24,7 @@ from devtwin.embeddings.base import Embedder
 from devtwin.execution.worker_bridge import WorkerBridge
 from devtwin.execution.worktree import WorktreeManager
 from devtwin.llm.base import LLM
-from devtwin.memory.longterm import LongTermMemory
+from devtwin.memory.longterm import LongTermMemory, configure_pgvector_session
 from devtwin.providers.base import ChannelProvider, CodeHostProvider, ProviderContext
 from devtwin.runtime.ledger import Ledger, MemoryLedger, PostgresLedger
 from devtwin.runtime.locks import LockProvider, MemoryLockProvider, PostgresLockProvider
@@ -203,6 +203,7 @@ async def open_services(settings: Settings, topo: Topology) -> AsyncIterator[Ser
 
     async with AsyncConnectionPool(
         settings.database_url, min_size=1, max_size=10, open=False,
+        configure=configure_pgvector_session,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     ) as pool:
         saver = AsyncPostgresSaver(pool)

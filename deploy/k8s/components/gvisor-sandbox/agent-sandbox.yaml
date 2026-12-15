@@ -7,7 +7,7 @@
 apiVersion: agents.x-k8s.io/v1beta1
 kind: SandboxTemplate
 metadata:
-  name: devtwin-worker
+  name: devtwin-gvisor
   labels:
     app: devtwin-sandbox
     devtwin.io/role: sandbox
@@ -57,4 +57,4 @@ metadata:
 spec:
   replicas: 2
   sandboxTemplateRef:
-    name: devtwin-worker
+    name: devtwin-gvisor

@@ -168,7 +168,7 @@ class Nodes:
         assert repo, "deep_engineering requires a repo"
         host = tc.codehost_for(repo.name)
         git_env = await host.git_auth_env() if host and hasattr(host, "git_auth_env") else {}
-        isolated = getattr(self.svc.bridge, "name", "") == "gvisor_pod"
+        isolated = getattr(self.svc.bridge, "name", "") in ("gvisor_pod", "agent_sandbox")
         wt = await tc.worktrees.provision(repo, state["thread_id"], env=git_env, standalone=isolated)
         audit("graph.worktree", path=str(wt), repo=repo.name, **self._corr(state))
 
