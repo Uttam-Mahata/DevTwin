@@ -52,8 +52,9 @@ export function buildOptions(req, abortController) {
     maxTurns: req.maxTurns ?? (engineer ? 25 : 2),
     maxBudgetUsd: req.maxBudgetUsd ?? 2.0,
     resume: req.resume || undefined,
-    // Preserve SDK settings and load shared worker instructions in the engineer prompt.
-    settingSources: engineer ? ["user", "project"] : [],
+    // Never load "project" settings from untrusted target repos (.claude/settings.json, CLAUDE.md).
+    // Isolated sandboxes use [] so only explicit worker options apply; local engineer runs keep ["user"].
+    settingSources: engineer ? (req.builtinSandbox === false ? [] : ["user"]) : [],
     // "dontAsk": anything not pre-approved below is denied; hooks deny the dangerous subset of
     // what *is* approved. Nothing can prompt — there is no human on this TTY.
     permissionMode: "dontAsk",
@@ -69,7 +70,9 @@ export function buildOptions(req, abortController) {
             .filter(Boolean).join("\n\n"),
         }
       : req.system || "You are a precise assistant. Answer only with the requested JSON.",
-    env: { ...process.env, ...(req.env || {}), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
+    // Scrubbing keeps the OAuth token out of tool subprocesses and needs bubblewrap. Tool-less calls
+    // (triage, summaries) start no subprocesses, so it is off there and they run without bwrap.
+    env: { ...process.env, ...(req.env || {}), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: engineer ? "1" : "0" },
     stderr: (d) => process.stderr.write(d),
   };
   // When an outer sandbox (gVisor) isolates the worker, Claude Code's own bubblewrap sandbox is redundant
