@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import logging
 import re
 import tempfile
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,6 +46,12 @@ ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"  # Azure DevOps AAD resour
 MCP_VERSION = "2.11.0"
 HANDLED_TAG = "devtwin-handled"
 _TAG = re.compile(r"<[^>]+>")
+_SEEN_MAX = 10_000
+
+
+def _wiql_quote(value: str) -> str:
+    """Escape single quotes for WIQL string literals."""
+    return "'" + value.replace("'", "''") + "'"
 
 
 class _AzdoMixin:
@@ -106,6 +114,31 @@ def _email(identity: Any) -> str:
 
 class AzureDevOpsChannel(_AzdoMixin, ChannelProvider):
     name = "azdo"
+
+    def _webhook_secret(self, fallback_secret: str = "") -> str:
+        if f := self.settings.get("webhook_secret_file"):
+            try:
+                return Path(f).expanduser().read_text().strip()
+            except OSError:
+                return ""
+        return str(self.settings.get("webhook_secret") or fallback_secret or "")
+
+    def verify_webhook(self, headers: Mapping[str, str], raw: bytes, fallback_secret: str = "") -> bool:
+        expected = self._webhook_secret(fallback_secret)
+        if not expected:
+            return False
+        auth = ""
+        for k, v in headers.items():
+            if k.lower() == "authorization":
+                auth = v
+                break
+        if not auth or not auth.lower().startswith("basic "):
+            return False
+        try:
+            _, _, pw = base64.b64decode(auth[6:]).decode().partition(":")
+        except Exception:
+            return False
+        return hmac.compare_digest(pw, expected)
 
     def _mentions(self, text: str, *identities: Any) -> bool:
         owner = self.devtwin.owner_email.lower()
@@ -188,29 +221,42 @@ class AzureDevOpsChannel(_AzdoMixin, ChannelProvider):
         states = self.settings.get("active_states", ["New", "To Do", "Active", "Proposed", "Approved", "Committed"])
         wiql = self.settings.get("poll_wiql") or (
             # NB: the @project macro silently matches nothing through `az boards query`; name it explicitly.
-            f"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '{self.project}' "
+            f"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = {_wiql_quote(self.project)} "
             "AND [System.AssignedTo] = @Me AND [System.ChangedDate] >= @Today - 1 "
-            f"AND [System.State] IN ({', '.join(repr(x) for x in states)}) "
-            f"AND NOT [System.Tags] CONTAINS '{HANDLED_TAG}' ORDER BY [System.ChangedDate] DESC")
+            f"AND [System.State] IN ({', '.join(_wiql_quote(str(x)) for x in states)}) "
+            f"AND NOT [System.Tags] CONTAINS {_wiql_quote(HANDLED_TAG)} ORDER BY [System.ChangedDate] DESC")
         # Look back a little so items created while the pod was restarting are not missed; re-emits are
         # harmless because event ids are stable and the supervisor's ledger drops duplicates.
-        started = datetime.now(UTC) - timedelta(minutes=float(self.settings.get("poll_lookback_minutes", 10)))
-        seen: set[int] = set()
+        saved_cursor = await self._load_cursor("wi_since")
+        if saved_cursor:
+            started = datetime.fromisoformat(saved_cursor.replace("Z", "+00:00"))
+        else:
+            started = datetime.now(UTC) - timedelta(minutes=float(self.settings.get("poll_lookback_minutes", 10)))
+        seen: OrderedDict[int, None] = OrderedDict()
         audit("ingest.azdo.polling", devtwin_id=self.devtwin.id, project=self.project, interval=interval)
         while True:
             try:
                 rows = await self.az("boards", "query", "--project", self.project, "--wiql", wiql)
+                max_changed = started
                 for row in rows or []:
                     wid = int(row["id"])
                     if wid in seen:
                         continue
-                    seen.add(wid)
+                    seen[wid] = None
+                    if len(seen) > _SEEN_MAX:
+                        seen.popitem(last=False)
                     wi = await self.az("boards", "work-item", "show", "--id", str(wid))
                     changed = (wi.get("fields") or {}).get("System.ChangedDate", "")
-                    if changed and datetime.fromisoformat(changed.replace("Z", "+00:00")) < started:
+                    changed_dt = datetime.fromisoformat(changed.replace("Z", "+00:00")) if changed else None
+                    if changed_dt and changed_dt < started:
                         continue  # pre-existing assignment: not a new request
+                    if changed_dt and changed_dt > max_changed:
+                        max_changed = changed_dt
                     audit("ingest.azdo.work_item", devtwin_id=self.devtwin.id, work_item_id=wid)
                     yield self.work_item_event(wi, reason="assigned")
+                if max_changed > started:
+                    started = max_changed
+                    await self._save_cursor("wi_since", started.isoformat())
             except Exception as e:  # keep polling through transient API/auth hiccups
                 log.warning("azdo poll failed: %s", e)
             await asyncio.sleep(interval)

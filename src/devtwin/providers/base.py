@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from devtwin.config import RepoSpec, Settings, DevTwinProfile
+from devtwin.config import DevTwinProfile, RepoSpec, Settings
 from devtwin.domain import InboundEvent, OutboundMessage, ProposedAction
 
 
@@ -74,6 +74,27 @@ class ChannelProvider(ABC):
     def __init__(self, ctx: ProviderContext, settings: dict[str, Any]):
         self.ctx = ctx
         self.settings = settings
+        self._ledger: Any = None
+
+    def attach_ledger(self, ledger: Any) -> None:
+        """Attach a durable ledger for optional polling cursor persistence."""
+        self._ledger = ledger
+
+    def _cursor_key(self, suffix: str) -> str:
+        return f"{self.devtwin.id}:{self.ctx.instance}:{suffix}"
+
+    async def _load_cursor(self, suffix: str) -> str | None:
+        if self._ledger is not None and hasattr(self._ledger, "get_cursor"):
+            return await self._ledger.get_cursor(self._cursor_key(suffix))
+        return None
+
+    async def _save_cursor(self, suffix: str, value: str) -> None:
+        if self._ledger is not None and hasattr(self._ledger, "set_cursor"):
+            await self._ledger.set_cursor(self._cursor_key(suffix), value)
+
+    def verify_webhook(self, headers: Mapping[str, str], raw: bytes, fallback_secret: str = "") -> bool:
+        """Verify an inbound webhook request. Fails closed by default; webhook channels must opt in."""
+        return False
 
     @property
     def devtwin(self) -> DevTwinProfile:
@@ -106,6 +127,27 @@ class CodeHostProvider(ABC):
     def __init__(self, ctx: ProviderContext, settings: dict[str, Any]):
         self.ctx = ctx
         self.settings = settings
+        self._ledger: Any = None
+
+    def attach_ledger(self, ledger: Any) -> None:
+        """Attach a durable ledger for optional polling cursor persistence."""
+        self._ledger = ledger
+
+    def _cursor_key(self, suffix: str) -> str:
+        return f"{self.devtwin.id}:{self.ctx.instance}:{suffix}"
+
+    async def _load_cursor(self, suffix: str) -> str | None:
+        if self._ledger is not None and hasattr(self._ledger, "get_cursor"):
+            return await self._ledger.get_cursor(self._cursor_key(suffix))
+        return None
+
+    async def _save_cursor(self, suffix: str, value: str) -> None:
+        if self._ledger is not None and hasattr(self._ledger, "set_cursor"):
+            await self._ledger.set_cursor(self._cursor_key(suffix), value)
+
+    def verify_webhook(self, headers: Mapping[str, str], raw: bytes, fallback_secret: str = "") -> bool:
+        """Verify an inbound webhook request. Fails closed by default; webhook channels must opt in."""
+        return False
 
     @abstractmethod
     async def create_draft_pr(

@@ -143,3 +143,74 @@ async def test_draft_publication(provider, name, monkeypatch, tmp_path):
     repo.url = "https://other.example/org/repo"
     with pytest.raises(ValueError):
         await host.create_draft_pr(repo, tmp_path, "devtwin/test", "fix", "body")
+
+
+async def test_http_webhooks_fail_closed_and_readyz_is_cached(monkeypatch):
+    import base64
+    from types import SimpleNamespace
+
+    from devtwin.app import _basic_ok
+    from devtwin.providers.azdo import AzureDevOpsChannel
+    from devtwin.providers.local import LocalChannel
+    from devtwin.runtime.telemetry import AuditTelemetryProvider
+
+    assert _basic_ok("Basic " + base64.b64encode(b":pw").decode(), "") is False
+    assert _basic_ok("Basic " + base64.b64encode(b":pw").decode(), "pw") is True
+
+    monkeypatch.setenv("DEVTWIN_ADMIN_TOKEN", "adm-secret")
+    profile = DevTwinProfile(id="alice", owner_email="alice@example.com", command_channel="local")
+    pctx = ProviderContext(Settings(_env_file=None), profile, "azdo")
+    azdo = AzureDevOpsChannel(pctx, {"organization": "https://dev.azure.com/o", "project": "p"})
+    local = LocalChannel(ProviderContext(Settings(_env_file=None), profile, "local"), {})
+
+    health_calls = 0
+
+    async def fake_health() -> bool:
+        nonlocal health_calls
+        health_calls += 1
+        return True
+
+    local.health = fake_health  # type: ignore[method-assign]
+    azdo.health = fake_health  # type: ignore[method-assign]
+
+    tel = AuditTelemetryProvider()
+    tel.inc("devtwin_events_ingested_total", devtwin_id="alice")
+
+    app = create_app(Settings(_env_file=None, azdo_webhook_secret=""), Topology(), run_ingestion=False)
+    tc = SimpleNamespace(channels={"azdo": azdo, "local": local}, codehosts={})
+    app.state.svc = SimpleNamespace(devtwin=lambda tid: tc, devtwins={"alice": tc}, telemetry=tel)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        # Unconfigured AzDO webhook secret fails closed (401)
+        r = await client.post("/hooks/alice/azdo", json={"eventType": "workitem.updated"})
+        assert r.status_code == 401
+
+        # Non-webhook channel fails closed (401)
+        r_local = await client.post("/hooks/alice/local", json={"text": "hi"})
+        assert r_local.status_code == 401
+
+        # /readyz returns minimal body (no devtwin IDs) and caches result
+        r1 = await client.get("/readyz")
+        r2 = await client.get("/readyz")
+        assert r1.status_code == 200 and r1.json() == {"status": "ready"}
+        assert r2.status_code == 200 and r2.json() == {"status": "ready"}
+        assert "alice" not in r1.text
+        assert health_calls == 2  # once for local + once for azdo, NOT re-probed on r2
+
+        # Unhealthy cache -> 503 with minimal body
+        app.state.health_cache = {"ok": False, "devtwins": {"alice": {"channel:azdo": False}}, "checked_at": "t"}
+        r_bad = await client.get("/readyz")
+        assert r_bad.status_code == 503
+        assert "alice" not in r_bad.text
+
+        # /admin/health requires admin token and exposes full diagnostics
+        assert (await client.get("/admin/health")).status_code == 401
+        r_adm = await client.get("/admin/health", headers={"Authorization": "Bearer adm-secret"})
+        assert r_adm.status_code == 200
+        assert r_adm.json()["devtwins"]["alice"]["channel:azdo"] is False
+
+        # /admin/metrics requires admin token and serves Prometheus text
+        assert (await client.get("/admin/metrics")).status_code == 401
+        r_met = await client.get("/admin/metrics", headers={"Authorization": "Bearer adm-secret"})
+        assert r_met.status_code == 200
+        assert 'devtwin_events_ingested_total{devtwin_id="alice"} 1' in r_met.text

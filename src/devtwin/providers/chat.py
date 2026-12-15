@@ -107,7 +107,11 @@ class TeamsChannel(Chat, CloudChannel):
         chats = set(self.settings.get("chat_ids", []))
         if self.ctx.instance == self.devtwin.command_channel:
             chats.add(self.devtwin.self_dm_target)
-        cursors = dict.fromkeys(chats, datetime.now(UTC).isoformat().replace("+00:00", "Z"))
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        cursors: dict[str, str] = {}
+        for chat in chats:
+            saved = await self._load_cursor(chat)
+            cursors[chat] = saved or now_iso
         while True:
             for chat in chats:
                 start = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -115,6 +119,7 @@ class TeamsChannel(Chat, CloudChannel):
                     async for event in self.poll(chat, cursors[chat]):
                         yield event
                     cursors[chat] = start
+                    await self._save_cursor(chat, start)
                 except httpx.HTTPError as error:
                     logging.getLogger(__name__).warning("Teams poll failed: %s", type(error).__name__)
             await asyncio.sleep(max(5, self.settings.get("poll_seconds", 30)))

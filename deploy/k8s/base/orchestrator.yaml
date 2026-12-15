@@ -38,6 +38,7 @@ spec:
               valueFrom: { secretKeyRef: { name: devtwin-postgres, key: url } }
             - name: DEVTWIN_ADMIN_TOKEN
               valueFrom: { secretKeyRef: { name: devtwin-admin, key: token } }
+            # Webhooks fail closed unless a per-channel webhook_secret_file/webhook_secret or this fallback is set.
             - name: DEVTWIN_AZDO_WEBHOOK_SECRET
               valueFrom: { secretKeyRef: { name: devtwin-admin, key: webhook_secret, optional: true } }
           ports: [{ containerPort: 8080, name: http }]
@@ -49,13 +50,12 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 30
-          # /readyz checks every devtwin's providers (gws auth status, az/PAT reachability...) so token
-          # expiry shows up as NotReady early, for every devtwin in the deployment.
+          # /readyz reads a background-cached health probe (minimal status only; full diagnostics at /admin/health).
           readinessProbe:
             httpGet: { path: /readyz, port: http }
-            periodSeconds: 60
-            timeoutSeconds: 50
-            failureThreshold: 2
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
           resources:
             requests: { cpu: 1000m, memory: 2Gi }
             limits: { cpu: 2000m, memory: 4Gi }
