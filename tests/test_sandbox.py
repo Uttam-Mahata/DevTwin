@@ -400,3 +400,26 @@ async def test_worktree_provision_reuse_and_drop_sandbox_artifacts_handle_gitign
     dropped = await wm.drop_sandbox_artifacts(wt)
     assert set(dropped) == {".env", "package.json"}
     assert (wt / ".npmrc").exists()
+
+    # A root package.json stub left by a crashed worker is removed; a real untracked one is kept.
+    from devtwin.execution.worktree import ROOT_PACKAGE_STUB
+    (wt / "package.json").write_text(ROOT_PACKAGE_STUB)
+    assert "package.json" in await wm.drop_sandbox_artifacts(wt)
+    assert not (wt / "package.json").exists()
+    (wt / "package.json").write_text('{"name": "real"}\n')
+    assert "package.json" not in await wm.drop_sandbox_artifacts(wt)
+    assert (wt / "package.json").exists()
+
+
+def test_root_package_stub_matches_worker():
+    import json
+    import re
+    from pathlib import Path
+
+    from devtwin.execution.worktree import ROOT_PACKAGE_STUB
+
+    src = (Path(__file__).resolve().parents[1] / "worker" / "src" / "index.mjs").read_text()
+    m = re.search(r"export const ROOT_PACKAGE_STUB = '(.*)';", src)
+    assert m, "ROOT_PACKAGE_STUB not found in worker/src/index.mjs"
+    assert m.group(1).replace("\\n", "\n") == ROOT_PACKAGE_STUB
+    assert json.loads(ROOT_PACKAGE_STUB)["private"] is True

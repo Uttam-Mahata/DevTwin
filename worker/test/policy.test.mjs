@@ -162,6 +162,41 @@ test("cleanupSandboxPlaceholders removes newly-created 0-byte placeholders only"
   }
 });
 
+test("root package.json stub replaces a missing or empty file and is removed afterwards", async () => {
+  const { ROOT_PACKAGE_STUB, ensureRootPackageStub, removeRootPackageStub, snapshotSandboxPlaceholders,
+          cleanupSandboxPlaceholders, scrubEnabled } = await import("../src/index.mjs");
+  assert.deepEqual(Object.keys(JSON.parse(ROOT_PACKAGE_STUB)).sort(), ["description", "private"]);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "devtwin-stub-test-"));
+  const pkg = path.join(base, "package.json");
+  try {
+    // Missing: written as valid JSON, survives placeholder cleanup, removed by removeRootPackageStub.
+    assert.equal(ensureRootPackageStub(base), true);
+    assert.equal(fs.readFileSync(pkg, "utf8"), ROOT_PACKAGE_STUB);
+    const existing = snapshotSandboxPlaceholders(base);
+    assert.deepEqual(cleanupSandboxPlaceholders(base, existing), []);
+    assert.equal(removeRootPackageStub(base), true);
+    assert.equal(fs.existsSync(pkg), false);
+
+    // A leftover 0-byte placeholder is replaced too.
+    fs.writeFileSync(pkg, "");
+    assert.equal(ensureRootPackageStub(base), true);
+    assert.equal(fs.readFileSync(pkg, "utf8"), ROOT_PACKAGE_STUB);
+    removeRootPackageStub(base);
+
+    // A real package.json is never touched.
+    fs.writeFileSync(pkg, '{"name":"real"}\n');
+    assert.equal(ensureRootPackageStub(base), false);
+    assert.equal(removeRootPackageStub(base), false);
+    assert.equal(fs.readFileSync(pkg, "utf8"), '{"name":"real"}\n');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+  // The stub is only needed when bwrap masks paths: scrubbed engineer runs.
+  assert.equal(scrubEnabled({ mode: "engineer" }, { CLAUDE_CODE_OAUTH_TOKEN: "t" }), true);
+  assert.equal(scrubEnabled({ mode: "engineer", builtinSandbox: false }, {}), false);
+  assert.equal(scrubEnabled({ mode: "complete" }, { CLAUDE_CODE_OAUTH_TOKEN: "t" }), false);
+});
+
 test("buildOptions disables env scrub for proxy-isolated sandboxes and cleans placeholders on PostToolUse", async () => {
   const { buildOptions } = await import("../src/index.mjs");
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "devtwin-posttool-test-"));
