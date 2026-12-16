@@ -163,9 +163,15 @@ async def test_egress_proxy_omits_claude_token_and_injects_proxy_env(tmp_path):
     assert "claude_token" not in secret["stringData"]
     env_map = {e["name"]: e for e in pod["spec"]["containers"][0]["env"]}
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in env_map
+    assert env_map["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"]["value"] == "0"
     assert env_map["HTTP_PROXY"]["value"] == "http://devtwin-egress-proxy:3128"
     assert env_map["HTTPS_PROXY"]["value"] == "http://devtwin-egress-proxy:3128"
     assert env_map["NO_PROXY"]["value"] == "localhost,127.0.0.1"
+
+    # Without an egress proxy, env scrub remains enabled to protect the injected OAuth token.
+    direct_pod = bridge(kube).pod_spec("p-direct", "s-direct", req, "uttam", thread_id="uttam.t1")
+    direct_env = {e["name"]: e for e in direct_pod["spec"]["containers"][0]["env"]}
+    assert direct_env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"]["value"] == "1"
 
 
 async def test_sandbox_pod_sweep_orphans():
@@ -215,6 +221,8 @@ async def test_agent_sandbox_bridge_run_and_sweep():
 
     secret = next(b for k, b in kube.created if k == "secrets")
     assert "claude_token" not in secret["stringData"]
+    inner = json.loads(secret["stringData"]["request"])
+    assert inner["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "0"
     claim_name = claim["metadata"]["name"]
     assert (AGENT_SANDBOX_GROUP, AGENT_SANDBOX_VERSION, SANDBOX_CLAIMS_PLURAL, claim_name) in kube.deleted_custom
     assert ("secrets", claim_name) in kube.deleted
@@ -357,3 +365,38 @@ async def test_commit_all_skips_oversized_and_blocked_untracked_artifacts(tmp_pa
     assert "good.py" in committed
     assert "huge.bin" not in committed
     assert not any("node_modules" in f for f in committed)
+
+
+async def test_worktree_provision_reuse_and_drop_sandbox_artifacts_handle_gitignored(tmp_path, remote):
+    wm = WorktreeManager(tmp_path / "ws", "alice")
+    repo = RepoSpec(name="svc", url=str(remote), base_ref="origin/main")
+    wt = await wm.provision(repo, "alice.t_bwrap", standalone=True)
+
+    # Track a 0-byte .npmrc and gitignore .env + package.json to verify both tracked and ignored handling.
+    (wt / ".gitignore").write_text(".env\npackage.json\n")
+    (wt / ".npmrc").write_text("")
+    subprocess.run(["git", "-C", str(wt), "add", ".gitignore", ".npmrc"], check=True)
+    subprocess.run(
+        ["git", "-C", str(wt), "-c", "user.name=A", "-c", "user.email=a@x", "commit", "-m", "track npmrc and gitignore"],
+        check=True,
+    )
+
+    # Simulate stale 0-byte placeholders (including gitignored .env and package.json) plus non-empty placeholder.
+    (wt / "package.json").write_text("")
+    (wt / ".env").write_text("")
+    (wt / ".env.local").write_text("KEEP=1\n")
+
+    # Re-provisioning an existing worktree must clean stale 0-byte placeholders before the next run.
+    reused = await wm.provision(repo, "alice.t_bwrap", standalone=True)
+    assert reused == wt
+    assert not (wt / "package.json").exists()
+    assert not (wt / ".env").exists()
+    assert (wt / ".npmrc").exists(), "tracked 0-byte file must never be removed"
+    assert (wt / ".env.local").read_text() == "KEEP=1\n", "non-empty placeholder must never be removed"
+
+    # Direct drop_sandbox_artifacts call also removes gitignored 0-byte files and returns them.
+    (wt / ".env").write_text("")
+    (wt / "package.json").write_text("")
+    dropped = await wm.drop_sandbox_artifacts(wt)
+    assert set(dropped) == {".env", "package.json"}
+    assert (wt / ".npmrc").exists()

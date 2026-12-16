@@ -126,7 +126,7 @@ class SandboxPodBridge(WorkerBackend):
         env: list[dict[str, Any]] = [
             {"name": "HOME", "value": "/home/devtwin"},
             {"name": "DEVTWIN_REQUEST_FILE", "value": "/run/devtwin/request.json"},
-            {"name": "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "value": "1"},
+            {"name": "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "value": "0" if self.egress_proxy_url else "1"},
             {"name": "DEVTWIN_EGRESS_DENY_PROBES", "value": self.deny_probes},
         ]
         if self.egress_proxy_url:
