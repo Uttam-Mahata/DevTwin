@@ -132,6 +132,67 @@ test("symlink escapes are denied for both existing symlinks and new files under 
   }
 });
 
+test("cleanupSandboxPlaceholders removes newly-created 0-byte placeholders only", async () => {
+  const { SANDBOX_PLACEHOLDERS, snapshotSandboxPlaceholders, cleanupSandboxPlaceholders } = await import("../src/index.mjs");
+  assert.ok(SANDBOX_PLACEHOLDERS.has("package.json"));
+  assert.ok(SANDBOX_PLACEHOLDERS.has(".env"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "devtwin-placeholder-test-"));
+  try {
+    // Pre-existing 0-byte file and pre-existing non-empty file must never be removed.
+    fs.writeFileSync(path.join(base, ".npmrc"), "");
+    fs.writeFileSync(path.join(base, ".env.local"), "EXISTING=1\n");
+    const existing = snapshotSandboxPlaceholders(base);
+
+    // Simulate bwrap creating 0-byte placeholders and the agent creating a real non-empty placeholder + normal file.
+    fs.writeFileSync(path.join(base, "package.json"), "");
+    fs.writeFileSync(path.join(base, ".env"), "");
+    fs.writeFileSync(path.join(base, "bunfig.toml"), "[install]\n");
+    fs.writeFileSync(path.join(base, "empty-normal.txt"), "");
+
+    const removed = cleanupSandboxPlaceholders(base, existing);
+    assert.deepEqual(removed.sort(), [".env", "package.json"]);
+    assert.equal(fs.existsSync(path.join(base, "package.json")), false);
+    assert.equal(fs.existsSync(path.join(base, ".env")), false);
+    assert.equal(fs.existsSync(path.join(base, ".npmrc")), true, "pre-existing 0-byte file must be kept");
+    assert.equal(fs.existsSync(path.join(base, ".env.local")), true, "pre-existing non-empty file must be kept");
+    assert.equal(fs.existsSync(path.join(base, "bunfig.toml")), true, "non-empty newly created file must be kept");
+    assert.equal(fs.existsSync(path.join(base, "empty-normal.txt")), true, "non-placeholder 0-byte file must be kept");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("buildOptions disables env scrub for proxy-isolated sandboxes and cleans placeholders on PostToolUse", async () => {
+  const { buildOptions } = await import("../src/index.mjs");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "devtwin-posttool-test-"));
+  const origToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  try {
+    // Pre-existing 0-byte .npmrc should be preserved across PostToolUse.
+    fs.writeFileSync(path.join(base, ".npmrc"), "");
+
+    const proxyIsolated = buildOptions({ mode: "engineer", cwd: base, prompt: "x", builtinSandbox: false }, new AbortController());
+    assert.equal(proxyIsolated.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+
+    const tokenIsolated = buildOptions(
+      { mode: "engineer", cwd: base, prompt: "x", builtinSandbox: false, env: { CLAUDE_CODE_OAUTH_TOKEN: "tok" } },
+      new AbortController(),
+    );
+    assert.equal(tokenIsolated.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+
+    // PostToolUse hook is registered for Bash and removes newly created 0-byte package.json.
+    assert.equal(proxyIsolated.hooks.PostToolUse[0].matcher, "Bash");
+    const postHook = proxyIsolated.hooks.PostToolUse[0].hooks[0];
+    fs.writeFileSync(path.join(base, "package.json"), "");
+    await postHook({ tool_name: "Bash", tool_input: { command: "ls" } });
+    assert.equal(fs.existsSync(path.join(base, "package.json")), false);
+    assert.equal(fs.existsSync(path.join(base, ".npmrc")), true);
+  } finally {
+    if (origToken !== undefined) process.env.CLAUDE_CODE_OAUTH_TOKEN = origToken;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("egress gate fails closed while an internal target is reachable, passes once blocked", async () => {
   const net = await import("node:net");
   const { egressGate } = await import("../src/index.mjs");
