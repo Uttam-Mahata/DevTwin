@@ -100,6 +100,7 @@ class WorktreeManager:
         """
         wt = self.path_for(thread_id)
         if (wt / ".git").exists():
+            await self.drop_sandbox_artifacts(wt)
             wt.touch()
             return wt
         bare = await self.ensure_bare(repo, env)
@@ -119,12 +120,26 @@ class WorktreeManager:
 
     async def drop_sandbox_artifacts(self, wt: Path) -> list[str]:
         """Remove empty placeholder files Claude Code's Bash sandbox (bubblewrap) creates to mask
-        protected paths (.env, .npmrc, package.json, ...). They must never be committed."""
+        protected paths (.env, .npmrc, package.json, ...). They must never be committed or left behind."""
         out = await run_cmd(["git", "-C", str(wt), "ls-files", "--others", "--exclude-standard", "-z"])
-        dropped = []
-        for rel in filter(None, out.split("\0")):
+        candidates: set[str] = {rel for rel in filter(None, out.split("\0")) if Path(rel).name in SANDBOX_PLACEHOLDERS}
+
+        # Also catch gitignored 0-byte placeholders in the worktree root (e.g. `.env` in `.gitignore`)
+        # without descending into large ignored directories like `node_modules/`.
+        root_empty = [
+            name
+            for name in SANDBOX_PLACEHOLDERS
+            if (p := wt / name).exists() and not p.is_symlink() and p.is_file() and p.stat().st_size == 0
+        ]
+        if root_empty:
+            tracked_out = await run_cmd(["git", "-C", str(wt), "ls-files", "-z", "--", *root_empty])
+            tracked = set(filter(None, tracked_out.split("\0")))
+            candidates.update(name for name in root_empty if name not in tracked)
+
+        dropped: list[str] = []
+        for rel in sorted(candidates):
             p = wt / rel
-            if Path(rel).name in SANDBOX_PLACEHOLDERS and p.is_file() and p.stat().st_size == 0:
+            if not p.is_symlink() and p.is_file() and p.stat().st_size == 0:
                 p.unlink()
                 dropped.append(rel)
         return dropped

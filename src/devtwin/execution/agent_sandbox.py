@@ -172,7 +172,7 @@ class AgentSandboxBridge(WorkerBackend):
                 "cwd": WORK,
                 "builtin_sandbox": False,
                 "mcp_servers": {k: v for k, v in req.mcp_servers.items() if not v.get("env")},
-                "env": {},
+                "env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0" if self.egress_proxy_url else "1"},
             }
         )
         if dropped := sorted(set(req.mcp_servers) - set(inner.mcp_servers)):
