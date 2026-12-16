@@ -6,7 +6,7 @@
 //   {"type":"result", ...}                     exactly once, last line
 // Exit code 0 even for budget/turn exhaustion — the result subtype carries that information.
 
-import { existsSync, lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { evaluate, DEFAULT_DENY_PATHS } from "./policy.mjs";
 
@@ -31,6 +31,50 @@ export const SANDBOX_PLACEHOLDERS = new Set([
   "pnpm-lock.yaml",
   "yarn.lock",
 ]);
+
+// With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, Claude Code runs each Bash command under bubblewrap and
+// ro-binds /dev/null over protected paths in cwd that do not exist yet (anthropics/claude-code#94008,
+// #116898; no setting turns this off). A missing root package.json therefore reads as an empty file
+// inside every command, and builds in subdirectories that look up the tree (Angular, Vite, Vitest)
+// fail with "Unexpected end of file in JSON". An existing file is bound read-only with its real
+// content instead, so a valid stub is written before the run and removed afterwards. The content must
+// match ROOT_PACKAGE_STUB in src/devtwin/execution/worktree.py, which removes a stub left by a crash.
+export const ROOT_PACKAGE_STUB = '{"private": true, "description": "DevTwin sandbox stub, removed after the run"}\n';
+
+export function ensureRootPackageStub(cwd) {
+  if (!cwd) return false;
+  const full = path.join(cwd, "package.json");
+  try {
+    const st = lstatSync(full);
+    if (!st.isFile() || st.size > 0) return false; // a real package.json (or not a regular file): keep it
+  } catch {
+    // missing: write the stub
+  }
+  writeFileSync(full, ROOT_PACKAGE_STUB, { mode: 0o644 });
+  return true;
+}
+
+export function removeRootPackageStub(cwd) {
+  if (!cwd) return false;
+  const full = path.join(cwd, "package.json");
+  try {
+    if (lstatSync(full).isFile() && readFileSync(full, "utf8") === ROOT_PACKAGE_STUB) {
+      unlinkSync(full);
+      return true;
+    }
+  } catch {
+    // already gone
+  }
+  return false;
+}
+
+export function scrubEnabled(req, env = { ...process.env, ...(req.env || {}) }) {
+  // Scrubbing keeps the OAuth token out of tool subprocesses and needs bubblewrap. It is off for
+  // tool-less calls (triage, summaries) and for outer-sandboxed pods with no OAuth token in env
+  // (e.g., gVisor / agent-sandbox pods using an L7 egress proxy) so bwrap is not invoked unnecessarily.
+  const engineer = req.mode === "engineer";
+  return engineer && !(req.builtinSandbox === false && !env.CLAUDE_CODE_OAUTH_TOKEN);
+}
 
 export function snapshotSandboxPlaceholders(cwd) {
   const existing = new Set();
@@ -102,11 +146,7 @@ export function buildOptions(req, abortController, { existingPlaceholders } = {}
   const engineer = req.mode === "engineer";
   const mcpServers = engineer ? req.mcpServers || {} : {};
   const mergedEnv = { ...process.env, ...(req.env || {}) };
-  const hasOAuthToken = Boolean(mergedEnv.CLAUDE_CODE_OAUTH_TOKEN);
-  // Scrubbing keeps the OAuth token out of tool subprocesses and needs bubblewrap. Turn it off for
-  // tool-less calls (triage, summaries) and for outer-sandboxed pods with no OAuth token in env
-  // (e.g., gVisor / agent-sandbox pods using an L7 egress proxy) so bwrap is not invoked unnecessarily.
-  const scrubEnv = engineer && !(req.builtinSandbox === false && !hasOAuthToken);
+  const scrubEnv = scrubEnabled(req, mergedEnv);
   const opts = {
     abortController,
     cwd,
@@ -183,6 +223,8 @@ async function main() {
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), req.timeoutMs ?? 300_000);
   const cwd = req.cwd || process.cwd();
+  // Before the snapshot, so the stub is not mistaken for a placeholder; only when bwrap will mask paths.
+  const stubbed = scrubEnabled(req) && ensureRootPackageStub(cwd);
   const existingPlaceholders = snapshotSandboxPlaceholders(cwd);
   let sessionId = req.resume || null;
   let final = null;
@@ -201,6 +243,7 @@ async function main() {
   } finally {
     clearTimeout(timer);
     cleanupSandboxPlaceholders(cwd, existingPlaceholders);
+    if (stubbed) removeRootPackageStub(cwd);
   }
   emit({
     type: "result",

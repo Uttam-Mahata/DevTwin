@@ -33,6 +33,11 @@ MAX_UNTRACKED_FILE_BYTES = 5 * 1024 * 1024
 BLOCKED_UNTRACKED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".tox"})
 
 # Names the Claude Code sandbox masks with empty files when they don't exist (observed on k3s e2e).
+# Valid package.json the worker writes at the worktree root while Claude Code's scrub sandbox runs, so
+# bubblewrap binds it read-only instead of masking a missing one as an empty file (which breaks builds
+# in subdirectories). Must match ROOT_PACKAGE_STUB in worker/src/index.mjs.
+ROOT_PACKAGE_STUB = '{"private": true, "description": "DevTwin sandbox stub, removed after the run"}\n'
+
 SANDBOX_PLACEHOLDERS = frozenset({
     ".env", ".env.local", ".env.development", ".env.development.local", ".env.production",
     ".env.production.local", ".env.test", ".env.test.local", ".gitmodules", ".npmrc", ".yarnrc",
@@ -137,6 +142,13 @@ class WorktreeManager:
             candidates.update(name for name in root_empty if name not in tracked)
 
         dropped: list[str] = []
+        # A root package.json stub left behind by a worker that crashed before its own cleanup.
+        stub = wt / "package.json"
+        if not stub.is_symlink() and stub.is_file() and stub.read_text(errors="replace") == ROOT_PACKAGE_STUB:
+            tracked_out = await run_cmd(["git", "-C", str(wt), "ls-files", "-z", "--", "package.json"])
+            if not tracked_out.strip("\0"):
+                stub.unlink()
+                dropped.append("package.json")
         for rel in sorted(candidates):
             p = wt / rel
             if not p.is_symlink() and p.is_file() and p.stat().st_size == 0:
